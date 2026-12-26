@@ -9,6 +9,20 @@
           "type": "minecraft:model",
           "model": "winter:item/tonjiru"
         }
+      },
+      {
+        "when": "winter:nanakusa_gayu",
+        "model": {
+          "type": "minecraft:model",
+          "model": "winter:item/nanakusa_gayu"
+        }
+      },
+      {
+        "when": "winter:kinoko_jiru",
+        "model": {
+          "type": "minecraft:model",
+          "model": "winter:item/kinoko_jiru"
+        }
       }
     ],
     "fallback": {

@@ -37,6 +37,16 @@ class SessionDropsAndCatalogTest {
     }
 
     @Test
+    fun `コマンド補完と全ページで料理と洞窟を含む全アイテムを共有する`() {
+        assertEquals(ItemCatalog.entries, ItemCatalog.pages.flatten())
+        val suggestions = ItemCatalog.entries.map { it.key }
+        for (item in ItemId.entries) assertEquals(1, suggestions.count { it == item.key })
+        assertTrue(suggestions.containsAll(listOf("bear_meat", "omamori", "fukubukuro", "yosenabe",
+            "hand_warmer", "binchotan", "yunohana", "yaminabe")))
+        assertEquals(1, suggestions.count { it == "yaminabe" })
+    }
+
+    @Test
     fun catalogIncludesEachIdExactlyOnceAndSplitsAfter45Slots() {
         val entries = ItemCatalog.pages.flatten()
         val keys = entries.map { it.key }

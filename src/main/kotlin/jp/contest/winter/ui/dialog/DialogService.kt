@@ -5,6 +5,7 @@ import jp.contest.winter.api.PresetEntry
 import jp.contest.winter.combat.AllySummonService
 import jp.contest.winter.combat.CombatServiceImpl
 import jp.contest.winter.combat.GateSelection
+import jp.contest.winter.cooking.NabeStationService
 import jp.contest.winter.core.SessionResultSnapshot
 import jp.contest.winter.core.SessionServiceImpl
 import jp.contest.winter.setup.MapConfigManager
@@ -31,13 +32,14 @@ class DialogService(
     private val skillProvider: () -> SkillServiceImpl,
     private val allySummonProvider: () -> AllySummonService,
     private val snowVehicleProvider: () -> SnowVehicleService,
+    nabe: NabeStationService,
     private val setupValidator: () -> SetupValidationReport = { SetupValidationReport(emptyList(), emptyList()) }
 ) : org.bukkit.event.Listener {
     @org.bukkit.event.EventHandler
     fun onQuit(event: org.bukkit.event.player.PlayerQuitEvent) = hub.forget(event.player)
 
     private val hub = jp.contest.winter.ui.engine.UiClickRouter(
-        sessionProvider, baseDefenseProvider, temperatureProvider, skillProvider, allySummonProvider
+        sessionProvider, baseDefenseProvider, temperatureProvider, skillProvider, allySummonProvider, nabe
     ) { player, screen ->
         when (screen) {
             "base" -> showBaseDashboard(player)
@@ -60,6 +62,7 @@ class DialogService(
                     previewHud(actor)
                 }
                 "hub" -> openRecipeCraft(actor)
+                "recipes" -> openRecipes(actor)
                 "lobby" -> openLobby(actor)
                 "negotiate" -> openGateNegotiation(actor, debug = true)
                 "sos" -> openFrozenSos(actor)
@@ -244,6 +247,8 @@ class DialogService(
         )
         player.showDialog(dialog)
     }
+
+    fun openRecipes(player: Player, pot: java.util.UUID? = null) = hub.openRecipes(player, pot = pot)
 
     fun openRecipeCraft(player: Player) = hub.open(player, "craft")
 

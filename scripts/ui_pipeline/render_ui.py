@@ -2,7 +2,6 @@ import json
 from io import BytesIO
 from pathlib import Path
 from PIL import Image
-from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parents[2]
 WIDTH, HEIGHT = 300, 144
@@ -32,16 +31,25 @@ def gui_textures():
     return textures
 
 
-def render():
+def render(recipes_only=False):
+    from playwright.sync_api import sync_playwright
+
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome")
         page = browser.new_page(viewport=dict(width=WIDTH, height=HEIGHT), device_scale_factor=SCALE)
         textures = gui_textures()
         src = ROOT / "ui-src"
-        for path in sorted(src.glob("hub_*.html")) + sorted(src.glob("dialogs/*.html")):
+        book = src / "hub_recipes.html"
+        paths = sorted(set(src.glob("hub_*.html")) - {book}) + sorted(src.glob("dialogs/*.html"))
+        pages = [(path, path.stem.removeprefix("hub_"), "") for path in paths]
+        pages.extend([(book, "recipes", ""), (book, "recipes2", "?page=2")])
+        for path, name, query in pages:
+            recipe_page = path == book
+            if recipes_only and not recipe_page:
+                continue
             hub = path.name.startswith("hub_")
             page.set_viewport_size(dict(width=WIDTH, height=189 if hub else HEIGHT))
-            page.goto(path.as_uri())
+            page.goto(path.as_uri()+query)
             page.evaluate("document.fonts.ready")
             assert page.evaluate("Array.from(document.images).every(i => i.naturalWidth > 0)")
             slots = []
@@ -49,12 +57,21 @@ def render():
                 assert page.evaluate("""document.fonts.check('500 8px Workshop', '冬囲い工房')""")
                 preview = ROOT / "build/ui-preview"
                 preview.mkdir(exist_ok=True, parents=True)
-                page.screenshot(path=preview / (path.stem+".png"), omit_background=True)
+                page.screenshot(path=preview / ("hub_"+name+".png"), omit_background=True)
                 page.evaluate("document.body.classList.remove('sample')")
                 slots = page.locator("[data-ui-slot]").evaluate_all("""nodes => nodes.map(n => {
                     const {x,y,width}=n.getBoundingClientRect()
                     return {id:n.dataset.uiSlot,x,y,width,align:n.dataset.align||getComputedStyle(n).textAlign}
                 })""")
+                if name in ("recipes", "recipes2"):
+                    obstacles = page.locator("[data-ui-avoid]").evaluate_all("""nodes => nodes.map(n => {
+                        const {x,y,width,height}=n.getBoundingClientRect()
+                        return {id:n.dataset.uiAvoid,x,y,width,height,gap:Number(n.dataset.gap||0)}
+                    })""")
+                    (preview / f"{name}_layout.json").write_text(
+                        json.dumps(dict(slots=slots, obstacles=obstacles), ensure_ascii=False, indent=2),
+                        encoding="utf-8"
+                    )
                 page.evaluate("document.querySelector('[aria-pressed=true]')?.setAttribute('aria-pressed','false')")
             buttons = page.locator("[data-ui-action]").evaluate_all(r"""nodes => nodes.map(n => {
                 const {x,y,width:w,height:h}=n.getBoundingClientRect()
@@ -66,6 +83,16 @@ def render():
             if hub and page.locator("article").count():
                 page.locator("article").evaluate("n => n.replaceChildren()")
             background = capture()
+            if recipe_page:
+                action = next(btn for btn in buttons if btn["id"] == "execute")
+                node = page.locator('[data-ui-action="execute"]')
+                node.evaluate("n => n.setAttribute('data-blocked', '')")
+                x, y, w, h = (action[k] for k in "xywh")
+                box = tuple(v*SCALE for v in (x, y, x+w, y+h))
+                blocked = background.copy()
+                blocked.paste(capture().crop(box), box)
+                action["blocked"] = blocked
+                node.evaluate("n => n.removeAttribute('data-blocked')")
             # ホバー用 article が重なる前に、選択中の各ボタンを撮影する。
             for btn in buttons:
                 node = page.locator('[data-ui-action="'+btn["id"]+'"]')
@@ -104,6 +131,8 @@ def render():
                     # 見出しなど隣接要素を含めず、選択時と完全に同じ矩形を切り出す。
                     rect = page.locator("article").bounding_box()
                     assert rect == dict(x=23,y=36,width=120,height=144)
+                    if recipe_page:
+                        btn["description"] = [line for line in page.locator("article .effect span").all_text_contents() if line]
                     panels[btn["hover"]] = capture().crop((23*SCALE,36*SCALE,143*SCALE,180*SCALE))
                     continue
                 page.locator('[data-ui-action="'+btn["id"]+'"]').evaluate(r"""n => {
@@ -116,7 +145,6 @@ def render():
                     document.body.append(a)
                 }""")
                 panels[btn["hover"]] = Image.open(BytesIO(page.locator("article").screenshot())).convert("RGBA")
-            name = path.stem.removeprefix("hub_")
             yield name, background, buttons, panels, slots
             if name == "result":
                 page.evaluate("document.body.className='ice'")
@@ -125,6 +153,8 @@ def render():
 
 
 def render_hud():
+    from playwright.sync_api import sync_playwright
+
     with sync_playwright() as pw:
         browser = pw.chromium.launch(channel="chrome")
         page = browser.new_page(viewport=dict(width=320, height=360), device_scale_factor=SCALE)

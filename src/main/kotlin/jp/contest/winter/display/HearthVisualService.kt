@@ -26,6 +26,7 @@ import org.bukkit.World
 import org.bukkit.entity.BlockDisplay
 import org.bukkit.entity.Display
 import org.bukkit.entity.Entity
+import org.bukkit.entity.ItemDisplay
 import org.bukkit.entity.TextDisplay
 import org.bukkit.persistence.PersistentDataType
 import org.bukkit.plugin.java.JavaPlugin
@@ -41,6 +42,7 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.random.Random
 
 /**
  * 大囲炉裏 DisplayEntity 造形の純粋レイアウト計算（単体テスト対象）。
@@ -55,6 +57,8 @@ data class HearthFootprint(
 )
 
 object HearthVisualLayout {
+    /** 炎モデルの高さ(ブロック)。scripts/build_hearth_fire.py の寝かせた板(奥行き0.5px・傾き22.5°)に対応する。 */
+    const val FLAME_MODEL_HEIGHT = 0.5f * 0.38268343f / 16f
     /**
      * 選択された `HearthRegion` の水平サイズ（正方形・長方形とも）に自動フィットする寸法を算出する。
      */
@@ -80,10 +84,10 @@ object HearthVisualLayout {
      * レベルごとの立体炎の想定先端高さオフセット（設置床面からの高さ m）。
      */
     fun computeFlamePeakOffset(level: Int, heightScale: Float): Float = when (level) {
-        1 -> 0.90f * heightScale
-        2 -> 1.48f * heightScale
-        3 -> 2.15f * heightScale
-        else -> 2.85f * heightScale
+        1 -> 1.40f * heightScale
+        2 -> 1.90f * heightScale
+        3 -> 2.45f * heightScale
+        else -> 3.00f * heightScale
     }
 
     /**
@@ -119,8 +123,9 @@ object HearthVisualLayout {
  * 大囲炉裏の完全 DisplayEntity ビジュアル管理サービス。
  * - 5枚目コンセプト準拠：二段構えの明るい石縁（STONE_BRICKS 基礎 + SMOOTH_STONE 広縁 + 内側段差）＋掘り込み炉床
  * - 選択範囲（`HearthRegion`）の水平サイズへ自動フィット（正方形・長方形両対応）
- * - Lv.1〜Lv.4 で薪の本数（6→14→24→36本）と `Material.FIRE` 多層ピラミッド炎が劇的に成長
- * - 煙系パーティクルを完全廃止し、頭上 TextDisplay を炎先端のすぐ上に見やすく自動配置
+ * - Lv.1〜Lv.4 で薪の山と炎が大きくなる。炎・熾火はパックのアニメテクスチャで動く
+ * - 炎の大きさ・色・熾火・火の粉・薄い煙は火力(HP 割合)と薪の投入・雪の命中で変わる([HearthFireState])
+ * - 頭上 TextDisplay を炎先端のすぐ上に見やすく自動配置
  */
 class HearthVisualService(
     private val plugin: JavaPlugin,
@@ -131,22 +136,42 @@ class HearthVisualService(
     val templateManager: HearthTemplateManager
 ) : WinterService {
 
-    private data class AnimatedFlamePart(
-        val display: BlockDisplay,
-        val baseCenterX: Float,
-        val baseCenterY: Float,
-        val baseCenterZ: Float,
-        val baseScaleXZ: Float,
-        val baseScaleY: Float,
-        val baseYawRad: Float,
-        val phaseOffset: Float
+    /** 炎1つ。足元([x], [bottomY], [z])を固定して大きさと傾きだけを変える。 */
+    private class FlamePart(
+        val display: Display,
+        val x: Float,
+        val bottomY: Float,
+        val z: Float,
+        val width: Float,
+        val height: Float,
+        val yaw: Float,
+        val phase: Float,
+        /** パックの炎モデルの種類(a/b/c)。BlockDisplay 表示では null。 */
+        val variant: String?,
+        val soul: Boolean = false,
+        var model: String = "",
+        /** 薪の山の高さ。この下は弱い火でも燃え続け、大きさの変化は上の部分にかける。 */
+        val pile: Float = 0f,
+        /** 井桁の中の芯の炎が、最上段の薪を突き抜けないための上限。 */
+        val maxHeight: Float = Float.MAX_VALUE
     )
+
+    private class EmberBed(val display: ItemDisplay, val y: Float, val sizeX: Float, val sizeZ: Float, var model: String = "")
 
     private val mm = MiniMessage.miniMessage()
 
     private val decoEntities = mutableListOf<Entity>()
     private val decoEntityIds = mutableListOf<UUID>()
-    private val animatedFlames = mutableListOf<AnimatedFlamePart>()
+    private val animatedFlames = mutableListOf<FlamePart>()
+    private var emberBed: EmberBed? = null
+    private var core: ItemDisplay? = null
+    private var coreCold = false
+    private var fireState = HearthFireState()
+    private var fireSessionId: String? = null
+    private var appliedTier: HearthFireTier? = null
+    private var indoor = false
+    private var lastRespawnTick = 0L
+    private var lastBurstTick = -100L
     private var overheadTextRef: TextDisplay? = null
     private var overheadTextId: UUID? = null
     private var lastRenderedKey: String = ""
@@ -197,6 +222,10 @@ class HearthVisualService(
         decoEntityIds.forEach { Bukkit.getEntity(it)?.remove() }
         decoEntityIds.clear()
         animatedFlames.clear()
+        emberBed = null
+        core = null
+        coreCold = false
+        appliedTier = null
         overheadTextRef?.remove()
         overheadTextId?.let { Bukkit.getEntity(it)?.remove() }
         overheadTextRef = null
@@ -341,6 +370,14 @@ class HearthVisualService(
         renderedRegion = region
         renderedBaseY = baseY
         renderedTextOffset = visualCfg.textHeightOffset
+
+        if (fireSessionId != sessionId) {
+            fireSessionId = sessionId
+            fireState = HearthFireState()
+        }
+        // 雨よけの下(屋内)では煙を控える
+        indoor = (1..6).any { world.getBlockAt(origin.blockX, origin.blockY + it + 2, origin.blockZ).type.isSolid }
+        applyFire(currentFrame(), blendTicks = 0)
     }
 
     fun playLevelUpBurst(world: World, newLevel: Int, spec: HearthLevelSpec, isDebug: Boolean) {
@@ -462,60 +499,74 @@ class HearthVisualService(
             sessionId = sessionId
         )
 
-        val coalRatio = when (level) {
-            1 -> 0.44f
-            2 -> 0.62f
-            3 -> 0.78f
-            else -> 0.90f
-        }
-        val coalH = 0.05f * h
-        val coalY = pitFloorH + coalH * 0.5f
-        spawnCenteredPart(
-            world, origin, Material.COAL_BLOCK,
-            Vector3f(0f, coalY, 0f),
-            Vector3f(innerX * coalRatio, coalH, innerZ * coalRatio),
-            sessionId = sessionId
-        )
-
-        val emberRatio = when (level) {
-            1 -> 0.30f
-            2 -> 0.48f
-            3 -> 0.68f
-            else -> 0.84f
-        }
         val emberH = 0.07f * h
-        val emberY = pitFloorH + coalH * 0.6f + emberH * 0.5f
-        spawnCenteredPart(
-            world, origin, Material.MAGMA_BLOCK,
-            Vector3f(0f, emberY, 0f),
-            Vector3f(innerX * emberRatio, emberH, innerZ * emberRatio),
-            sessionId = sessionId,
-            fullBright = true
-        )
-
-        if (level >= 3) {
-            val coreRatio = if (level >= 4) 0.52f else 0.34f
+        if (PropModels.enabled) {
+            val ratio = when (level) {
+                1 -> 0.62f
+                2 -> 0.72f
+                3 -> 0.82f
+                else -> 0.90f
+            }
+            spawnEmberBed(origin, pitFloorH + 0.015f, innerX * ratio, innerZ * ratio, sessionId)
+        } else {
+            val coalRatio = when (level) {
+                1 -> 0.44f
+                2 -> 0.62f
+                3 -> 0.78f
+                else -> 0.90f
+            }
+            val coalH = 0.05f * h
+            val coalY = pitFloorH + coalH * 0.5f
             spawnCenteredPart(
-                world, origin, Material.SHROOMLIGHT,
-                Vector3f(0f, emberY + 0.03f * h, 0f),
-                Vector3f(innerX * coreRatio, 0.06f * h, innerZ * coreRatio),
-                rotation = Quaternionf().rotateY((PI / 4.0).toFloat()),
+                world, origin, Material.COAL_BLOCK,
+                Vector3f(0f, coalY, 0f),
+                Vector3f(innerX * coalRatio, coalH, innerZ * coalRatio),
+                sessionId = sessionId
+            )
+
+            val emberRatio = when (level) {
+                1 -> 0.30f
+                2 -> 0.48f
+                3 -> 0.68f
+                else -> 0.84f
+            }
+            val emberY = pitFloorH + coalH * 0.6f + emberH * 0.5f
+            spawnCenteredPart(
+                world, origin, Material.MAGMA_BLOCK,
+                Vector3f(0f, emberY, 0f),
+                Vector3f(innerX * emberRatio, emberH, innerZ * emberRatio),
                 sessionId = sessionId,
                 fullBright = true
             )
+
+            if (level >= 3) {
+                val coreRatio = if (level >= 4) 0.52f else 0.34f
+                spawnCenteredPart(
+                    world, origin, Material.SHROOMLIGHT,
+                    Vector3f(0f, emberY + 0.03f * h, 0f),
+                    Vector3f(innerX * coreRatio, 0.06f * h, innerZ * coreRatio),
+                    rotation = Quaternionf().rotateY((PI / 4.0).toFloat()),
+                    sessionId = sessionId,
+                    fullBright = true
+                )
+            }
         }
 
         // 5. レベルごとに劇的に増える薪の山（6本 → 14本 → 24本 → 36本）
         val fireBaseY = pitFloorH + emberH * 0.85f
         if (PropModels.enabled) {
             val span = (min(innerX, innerZ) * 0.5f).coerceIn(0.8f, 2.2f)
-            spawnHearthModel(origin, "hearth_core_$level", Vector3f(0f, pitFloorH, 0f), 0f, Vector3f(span, span * 0.7f, span), sessionId)
+            core = spawnHearthModel(origin, "hearth_core_$level", Vector3f(0f, pitFloorH, 0f), 0f, Vector3f(span, span * 0.7f, span), sessionId)
         } else {
             spawnLogPile(world, origin, innerX, innerZ, fireBaseY, h, level, sessionId)
         }
 
-        // 6. レベルごとに巨大化する Material.FIRE 多層立体アニメーション炎ピラミッド（煙ゼロ・火傷ゼロ）
-        spawnLayeredFire(world, origin, innerX, innerZ, fireBaseY, h, level, sessionId)
+        // 6. 炎。火傷しない表示専用
+        if (PropModels.enabled) {
+            spawnModelFire(origin, min(min(innerX, innerZ), 4.4f), pitFloorH, h, level, sessionId)
+        } else {
+            spawnLayeredFire(world, origin, innerX, innerZ, fireBaseY, h, level, sessionId)
+        }
     }
 
     /** 石縁を「1ブロックの辺」と「角」のモデルで敷き詰める。大きさは設置範囲（footprint）に合わせる。 */
@@ -559,9 +610,11 @@ class HearthVisualService(
         turnDegrees: Float,
         scale: Vector3f,
         sessionId: String
-    ) {
+    ): ItemDisplay {
         val turn = Quaternionf().rotateY(Math.toRadians(turnDegrees.toDouble()).toFloat())
-        track(PropModels.spawn(origin, name, sessionId, PropModels.transform(offset, turn, scale)) { it.viewRange = 2.0f })
+        val display = PropModels.spawn(origin, name, sessionId, PropModels.transform(offset, turn, scale)) { it.viewRange = 2.0f }
+        track(display)
+        return display
     }
 
     private fun spawnLogPile(
@@ -701,18 +754,7 @@ class HearthVisualService(
                 sessionId = sessionId,
                 fullBright = true
             )
-            animatedFlames.add(
-                AnimatedFlamePart(
-                    display = bd,
-                    baseCenterX = cx,
-                    baseCenterY = centerY,
-                    baseCenterZ = cz,
-                    baseScaleXZ = scaleXZ,
-                    baseScaleY = scaleY,
-                    baseYawRad = yaw,
-                    phaseOffset = phase
-                )
-            )
+            animatedFlames.add(FlamePart(bd, cx, bottomY, cz, scaleXZ, scaleY, yaw, phase, variant = null))
         }
 
         when (level) {
@@ -782,6 +824,16 @@ class HearthVisualService(
         sessionId: String
     ) {
         if (level < 2) return
+        if (PropModels.enabled) {
+            val inner = min(fp.innerX, fp.innerZ)
+            val tall = HearthVisualLayout.computeFlamePeakOffset(level, fp.heightScale) * 0.62f
+            val base = 0.45f * fp.heightScale
+            val rim = 0.6f * fp.heightScale
+            addModelFlame(origin, "c", 0f, base, 0f, inner * 0.36f, tall, 0.4f, 0f, sessionId, soul = level >= 4, pile = rim)
+            addModelFlame(origin, "a", inner * 0.11f, base, inner * 0.06f, inner * 0.26f, tall * 0.7f, 1.9f, 1.7f, sessionId, pile = rim * 0.8f)
+            addModelFlame(origin, "b", -inner * 0.10f, base, -inner * 0.08f, inner * 0.24f, tall * 0.62f, 3.1f, 3.9f, sessionId, pile = rim * 0.7f)
+            return
+        }
         val w = (min(fp.innerX, fp.innerZ) * 0.38f).coerceIn(0.8f, 2.0f)
         val fh = HearthVisualLayout.computeFlamePeakOffset(level, fp.heightScale) * 0.85f
         val bd = spawnCenteredPart(
@@ -793,8 +845,119 @@ class HearthVisualService(
             sessionId = sessionId,
             fullBright = true
         )
-        animatedFlames.add(AnimatedFlamePart(bd, 0f, 0.45f * fp.heightScale + fh * 0.5f, 0f, w, fh, (PI / 4.0).toFloat(), 0f))
+        animatedFlames.add(FlamePart(bd, 0f, 0.45f * fp.heightScale, 0f, w, fh, (PI / 4.0).toFloat(), 0f, variant = null))
     }
+
+    /**
+     * レベルごとの炎の並び。幅は炉の内寸に対する割合なので、縁の外へは出ない。
+     * Lv.2 以上は薪を井桁に積むので、大きな炎は山の上から立て、山の中には隙間に収まる芯だけを置く
+     * (下から大きな炎を通すと、上の段の薪を板が突き抜ける)。
+     */
+    private fun spawnModelFire(origin: Location, inner: Float, floorY: Float, h: Float, level: Int, sessionId: String) {
+        // パックの薪モデル(hearth_core_N)の一番上の薪の高さ(px)
+        val pileTop = when (level) {
+            1 -> 5.2f
+            2 -> 9.2f
+            3 -> 15.2f
+            else -> 16.4f
+        }
+        val pile = pileTop / 16f * 0.7f * (inner * 0.5f).coerceIn(0.8f, 2.2f)
+        val baseY = floorY + 0.04f
+        val variants = listOf("a", "b", "c")
+        var index = 0
+        fun ring(
+            count: Int, radius: Float, width: Float, height: Float, turn: Float, y: Float, inPile: Float,
+            radiusZ: Float = radius
+        ) {
+            repeat(count) { i ->
+                val a = (i * (2.0 * PI / count)).toFloat() + turn
+                val jitter = 1f + ((index * 37 % 7) - 3) * 0.05f
+                addModelFlame(
+                    origin, variants[index % 3], cos(a) * inner * radius, y, sin(a) * inner * radiusZ,
+                    inner * width * jitter, height * h * jitter, a + 0.7f, index * 1.7f, sessionId, pile = inPile
+                )
+                index++
+            }
+        }
+        if (level == 1) {
+            addModelFlame(origin, "c", 0f, baseY, 0f, inner * 0.42f, 1.32f * h, 0.3f, 0f, sessionId, pile = pile)
+            ring(2, 0.06f, 0.28f, 0.98f, 0.6f, baseY, pile)
+            return
+        }
+        // 先頭ほど弱い火でも残る
+        val top = floorY + pile - 0.02f
+        val main = when (level) {
+            2 -> 1.05f
+            3 -> 1.30f
+            else -> 1.65f
+        }
+        addModelFlame(origin, "a", 0f, top, 0f, inner * (0.36f + 0.05f * level), main * h, 0.3f, 0f, sessionId)
+        // 井桁の中の芯
+        addModelFlame(
+            origin, "b", 0f, baseY, 0f, inner * 0.24f, pile * 0.55f, 0.9f, 3.3f, sessionId,
+            maxHeight = pile * 0.62f - 0.04f
+        )
+        when (level) {
+            2 -> ring(3, 0.13f, 0.28f, 0.68f, 0.4f, top, 0f)
+            // Lv.3・4 の最上段は X 方向に長い2本。その上からはみ出すと炎が宙に浮いて見える
+            3 -> ring(4, 0.16f, 0.28f, 0.85f, 0.3f, top, 0f, radiusZ = 0.06f)
+            else -> {
+                // 御神火の象徴の蒼い芯
+                addModelFlame(origin, "c", inner * 0.02f, top, inner * 0.02f, inner * 0.30f, 1.30f * h, 1.1f, 2.4f, sessionId, soul = true)
+                ring(4, 0.16f, 0.28f, 1.05f, 0.2f, top, 0f, radiusZ = 0.06f)
+            }
+        }
+    }
+
+    private fun addModelFlame(
+        origin: Location,
+        variant: String,
+        x: Float,
+        bottomY: Float,
+        z: Float,
+        width: Float,
+        height: Float,
+        yaw: Float,
+        phase: Float,
+        sessionId: String,
+        soul: Boolean = false,
+        pile: Float = 0f,
+        maxHeight: Float = Float.MAX_VALUE
+    ) {
+        val model = "hearth_flame_${variant}_${if (soul) "soul" else "bright"}"
+        val display = PropModels.spawn(origin, model, sessionId, flameTransform(x, bottomY, z, 0f, 0f, yaw, 0f)) {
+            it.viewRange = 2.0f
+            it.brightness = Display.Brightness(15, 15)
+        }
+        track(display)
+        animatedFlames.add(FlamePart(display, x, bottomY, z, width.coerceAtLeast(0.35f), height, yaw, phase, variant, soul, model, pile, maxHeight))
+    }
+
+    private fun spawnEmberBed(origin: Location, y: Float, sizeX: Float, sizeZ: Float, sessionId: String) {
+        val display = PropModels.spawn(
+            origin, "hearth_embers_hot", sessionId,
+            PropModels.transform(Vector3f(0f, y, 0f), scale = Vector3f(sizeX, 1f, sizeZ))
+        ) {
+            it.viewRange = 2.0f
+            it.brightness = Display.Brightness(15, 15)
+        }
+        track(display)
+        emberBed = EmberBed(display, y, sizeX, sizeZ, "hearth_embers_hot")
+    }
+
+    /**
+     * 炎モデルは幅1ブロックで、陰影を受けないようにほぼ寝かせてある(高さ [HearthVisualLayout.FLAME_MODEL_HEIGHT])。
+     * 縦に引き伸ばして立てる。原点が足元なので、拡大と傾きで根元は動かない。
+     */
+    private fun flameTransform(
+        x: Float, y: Float, z: Float, width: Float, height: Float, yaw: Float, tilt: Float, wind: Float = 0f
+    ) =
+        Transformation(
+            Vector3f(x, y, z),
+            Quaternionf().rotateZ(-wind).rotateY(yaw).rotateZ(tilt),
+            Vector3f(width, height / HearthVisualLayout.FLAME_MODEL_HEIGHT, width),
+            Quaternionf()
+        )
 
     private fun spawnCenteredPart(
         world: World,
@@ -847,30 +1010,144 @@ class HearthVisualService(
             return
         }
 
-        animateFlames()
         updateOverheadTextIfDirty()
-        spawnAmbientParticles(world, region, level)
+        if (respawnIfLost(world, session.sessionId)) return
+        val frame = currentFrame()
+        val watched = hasViewer(world, region)
+        if (watched || frame.tier != appliedTier) applyFire(frame, frame.blendTicks)
+        if (watched) spawnAmbientEffects(world, region, level, frame)
     }
 
-    private fun animateFlames() {
-        if (animatedFlames.isEmpty()) return
-        val t = tickStep * 0.55f
-        for (part in animatedFlames) {
-            if (!part.display.isValid) continue
-            val pulse = 1.0f + sin(t + part.phaseOffset) * 0.14f
-            val widthPulse = 1.0f - sin(t + part.phaseOffset) * 0.06f
-            val scaleY = part.baseScaleY * pulse
-            val scaleXZ = part.baseScaleXZ * widthPulse
-            val centerY = part.baseCenterY + (scaleY - part.baseScaleY) * 0.5f
-            val yaw = part.baseYawRad + sin(t * 0.65f + part.phaseOffset) * 0.16f
+    private fun now(): Long = Bukkit.getCurrentTick().toLong()
+
+    private fun currentFrame(): HearthFireFrame {
+        val stage = sessionProvider().currentStage
+        val ratio = baseDefenseService.hearthHp / baseDefenseService.hearthMaxHp.coerceAtLeast(1.0)
+        return fireState.frame(ratio, now(), windy = stage == SeasonStage.SETSUBUN, calm = stage == SeasonStage.RISSHUN)
+    }
+
+    /** 表示が消えていたら(チャンクの再読み込みなど)作り直す。 */
+    private fun respawnIfLost(world: World, sessionId: String): Boolean {
+        val lost = animatedFlames.any { !it.display.isValid } || emberBed?.display?.isValid == false ||
+            core?.isValid == false
+        if (!lost || now() - lastRespawnTick < 100L) return false
+        val center = baseDefenseService.hearthRegion.center()
+        if (!world.isChunkLoaded(floor(center.x).toInt() shr 4, floor(center.z).toInt() shr 4)) return false
+        lastRespawnTick = now()
+        rebuildInWorld(world, sessionId, applyTemplate = false)
+        return true
+    }
+
+    private fun applyFire(frame: HearthFireFrame, blendTicks: Int) {
+        val alreadyOut = frame.tier == HearthFireTier.OUT && appliedTier == HearthFireTier.OUT
+        appliedTier = frame.tier
+        val t = now() * 0.11f
+        val count = animatedFlames.size
+        val visible = kotlin.math.ceil(count * frame.tier.flameShare).toInt()
+        val redCount = (count * frame.tier.redShare).roundToInt()
+        for ((index, part) in animatedFlames.withIndex()) {
+            if (alreadyOut || !part.display.isValid) continue
+            // 消えかけの火は途切れながら燃える
+            val flickeredOut = (frame.tier == HearthFireTier.DYING && Random.nextFloat() < 0.35f) ||
+                (frame.tier == HearthFireTier.WEAK && index > 0 && Random.nextFloat() < 0.15f)
+            val shown = index < visible && !flickeredOut
+            val wave = sin(t + part.phase) * 0.6f + sin(t * 2.3f + part.phase * 1.9f) * 0.4f
+            val burning = part.pile * (frame.height * 2.2f).coerceAtMost(1f) +
+                (part.height - part.pile).coerceAtLeast(0f) * frame.height
+            val height = if (shown) {
+                (burning * (1f + wave * 0.12f * frame.sway.coerceAtMost(2.4f))).coerceAtMost(part.maxHeight)
+            } else 0f
+            val width = if (shown) part.width * frame.width * (1f - wave * 0.05f) else 0f
+            val lean = sin(t * 1.7f + part.phase * 0.7f) * 0.07f * frame.sway
+            val yaw = part.yaw + sin(t * 0.8f + part.phase) * 0.22f
             part.display.interpolationDelay = 0
-            part.display.interpolationDuration = 10
-            part.display.transformation = HearthVisualLayout.centeredTransform(
-                center = Vector3f(part.baseCenterX, centerY, part.baseCenterZ),
-                scale = Vector3f(scaleXZ, scaleY, scaleXZ),
-                rotation = Quaternionf().rotateY(yaw)
-            )
+            part.display.interpolationDuration = blendTicks
+            val display = part.display
+            if (display is ItemDisplay) {
+                // 外側の炎から先に赤くする
+                val red = index >= count - redCount
+                val palette = if (red) "red" else if (part.soul) "soul" else "bright"
+                val model = "hearth_flame_${part.variant}_$palette"
+                if (model != part.model) {
+                    part.model = model
+                    display.setItemStack(PropModels.item(model))
+                }
+                display.transformation = flameTransform(part.x, part.bottomY, part.z, width, height, yaw, lean, frame.wind)
+            } else {
+                display.transformation = HearthVisualLayout.centeredTransform(
+                    center = Vector3f(part.x, part.bottomY + height * 0.5f, part.z),
+                    scale = Vector3f(width, height, width),
+                    rotation = Quaternionf().rotateY(yaw)
+                )
+            }
         }
+        val cold = frame.embers == HearthEmbers.ASH
+        core?.takeIf { it.isValid && cold != coreCold }?.let {
+            coreCold = cold
+            it.setItemStack(PropModels.item("hearth_core_$renderedLevel" + if (cold) "_cold" else ""))
+        }
+        val bed = emberBed ?: return
+        if (!bed.display.isValid) return
+        val model = "hearth_embers_${frame.embers.name.lowercase()}"
+        if (model != bed.model) {
+            bed.model = model
+            bed.display.setItemStack(PropModels.item(model))
+            bed.display.brightness = when (frame.embers) {
+                HearthEmbers.HOT -> Display.Brightness(15, 15)
+                HearthEmbers.DIM -> Display.Brightness(9, 9)
+                HearthEmbers.ASH -> null
+            }
+        }
+    }
+
+    private fun hearthBase(world: World, region: HearthRegion): Location =
+        Location(world, region.center().x, renderedBaseY, region.center().z)
+
+    private fun hasViewer(world: World, region: HearthRegion): Boolean {
+        val base = hearthBase(world, region)
+        return world.players.any { it.location.distanceSquared(base) <= 72.0 * 72.0 }
+    }
+
+    /** 薪がくべられた: 炎が一時的に大きくなり、火の粉が舞う。 */
+    fun onFuelAdded() {
+        val world = mapStageService.getWorld(sessionProvider().currentStage) ?: return
+        if (renderedWorldName != world.name || !fireState.feed(now())) return
+        val frame = currentFrame()
+        applyFire(frame, frame.blendTicks)
+        if (now() - lastBurstTick < 10L) return
+        lastBurstTick = now()
+        val region = baseDefenseService.hearthRegion
+        val fp = HearthVisualLayout.computeFootprint(region)
+        val at = hearthBase(world, region).add(0.0, 0.45 * fp.heightScale, 0.0)
+        world.spawnParticle(Particle.FLAME, at, 14, fp.innerX * 0.12, 0.2, fp.innerZ * 0.12, 0.02)
+        repeat(16) { spark(world, at, fp, speed = 0.13, wind = frame.wind) }
+        world.playSound(at, Sound.ITEM_FIRECHARGE_USE, 0.5f, 0.9f)
+        world.playSound(at, Sound.BLOCK_CAMPFIRE_CRACKLE, 1.0f, 0.9f)
+    }
+
+    /** 雪の攻撃が命中した: 炎が一瞬つぶれ、雪と湯気が上がる。 */
+    fun onSnowHit() {
+        val world = mapStageService.getWorld(sessionProvider().currentStage) ?: return
+        if (renderedWorldName != world.name || !fireState.hitBySnow(now())) return
+        val frame = currentFrame()
+        applyFire(frame, frame.blendTicks)
+        val region = baseDefenseService.hearthRegion
+        val fp = HearthVisualLayout.computeFootprint(region)
+        val at = hearthBase(world, region).add(0.0, 0.5 * fp.heightScale, 0.0)
+        world.spawnParticle(Particle.CLOUD, at, 6, fp.innerX * 0.18, 0.2, fp.innerZ * 0.18, 0.03)
+        world.spawnParticle(Particle.SNOWFLAKE, at, 10, fp.innerX * 0.2, 0.25, fp.innerZ * 0.2, 0.05)
+        world.playSound(at, Sound.BLOCK_FIRE_EXTINGUISH, 0.8f, 0.9f)
+    }
+
+    private fun spark(world: World, at: Location, fp: HearthFootprint, speed: Double, wind: Float = 0f) {
+        val x = at.x + (Random.nextDouble() - 0.5) * fp.innerX * 0.34
+        val z = at.z + (Random.nextDouble() - 0.5) * fp.innerZ * 0.34
+        // count=0 では偏差が速度になる。上へ昇りながら消える
+        world.spawnParticle(
+            Particle.SMALL_FLAME, x, at.y + Random.nextDouble() * 0.3, z, 0,
+            (Random.nextDouble() - 0.5) * 0.3 + wind * 3.0, 0.5 + Random.nextDouble() * 0.7, (Random.nextDouble() - 0.5) * 0.3,
+            speed * (0.5 + Random.nextDouble() * 0.6)
+        )
     }
 
     fun updateOverheadTextIfDirty() {
@@ -923,48 +1200,38 @@ class HearthVisualService(
         return comp to key
     }
 
-    /**
-     * 煙系パーティクルを一切出さず、レベル別の炎・火の粉・黄金の暖気粒子で迫力を出す。
-     */
-    private fun spawnAmbientParticles(world: World, region: HearthRegion, level: Int) {
-        val c = region.center()
+    /** 火の粉・薄い煙・薪のはぜる音。量は火力に合わせ、間隔は不規則にする。 */
+    private fun spawnAmbientEffects(world: World, region: HearthRegion, level: Int, frame: HearthFireFrame) {
         val fp = HearthVisualLayout.computeFootprint(region)
-        val baseLoc = Location(world, c.x, renderedBaseY + 0.55 * fp.heightScale, c.z)
-        if (world.players.none { it.location.distanceSquared(baseLoc) <= 72.0 * 72.0 }) return
+        val c = region.center()
+        val base = hearthBase(world, region)
+        val from = base.clone().add(0.0, 0.35 * fp.heightScale, 0.0)
 
-        val sx = fp.innerX * 0.24
-        val sz = fp.innerZ * 0.24
-        when (level) {
-            1 -> {
-                world.spawnParticle(Particle.SMALL_FLAME, baseLoc, 3, sx * 0.6, 0.22 * fp.heightScale, sz * 0.6, 0.01)
+        val sparks = frame.sparks * (0.7f + 0.2f * level) * Random.nextFloat() * 2f
+        repeat(sparks.toInt() + if (Random.nextFloat() < sparks % 1f) 1 else 0) { spark(world, from, fp, speed = 0.08, wind = frame.wind) }
+        if (Random.nextFloat() < frame.smoke * (if (indoor) 0.35f else 1f)) {
+            val top = HearthVisualLayout.computeFlamePeakOffset(level, fp.heightScale) * frame.height.coerceIn(0.25f, 1f)
+            repeat(if (frame.tier == HearthFireTier.OUT) 2 else 1) {
+                world.spawnParticle(
+                    Particle.WHITE_SMOKE,
+                    c.x + (Random.nextDouble() - 0.5) * 0.4, base.y + top, c.z + (Random.nextDouble() - 0.5) * 0.4,
+                    0, 0.25 * frame.sway.coerceAtLeast(0.6f), 1.0, 0.08, 0.045
+                )
             }
-            2 -> {
-                world.spawnParticle(Particle.FLAME, baseLoc, 5, sx * 0.8, 0.35 * fp.heightScale, sz * 0.8, 0.015)
-                if (tickStep % 2L == 0L) {
-                    world.spawnParticle(Particle.LAVA, baseLoc, 1, sx * 0.6, 0.25 * fp.heightScale, sz * 0.6, 0.01)
-                }
-            }
-            3 -> {
-                world.spawnParticle(Particle.FLAME, baseLoc, 10, sx, 0.55 * fp.heightScale, sz, 0.025)
-                world.spawnParticle(Particle.LAVA, baseLoc, 2, sx * 0.8, 0.35 * fp.heightScale, sz * 0.8, 0.02)
-                if (tickStep % 2L == 0L) {
-                    world.spawnParticle(Particle.END_ROD, baseLoc.clone().add(0.0, 0.35 * fp.heightScale, 0.0), 1, sx * 1.1, 0.25, sz * 1.1, 0.01)
-                }
-            }
-            else -> {
-                // Lv.4 御神火: 豪快な炎・火の粉＋蒼炎アクセント＋外周リング（TextDisplay より下に収める）
-                world.spawnParticle(Particle.FLAME, baseLoc.clone().add(0.0, 0.25 * fp.heightScale, 0.0), 14, sx * 1.05, 0.72 * fp.heightScale, sz * 1.05, 0.03)
-                world.spawnParticle(Particle.SOUL_FIRE_FLAME, baseLoc.clone().add(0.0, 0.30 * fp.heightScale, 0.0), 5, sx * 0.55, 0.55 * fp.heightScale, sz * 0.55, 0.02)
-                world.spawnParticle(Particle.LAVA, baseLoc, 3, sx * 0.9, 0.45 * fp.heightScale, sz * 0.9, 0.025)
-                val ringRX = fp.outerX * 0.50 + 0.22
-                val ringRZ = fp.outerZ * 0.50 + 0.22
-                val angleOffset = (tickStep % 16) * (PI / 8.0)
-                repeat(4) { i ->
-                    val a = angleOffset + i * (PI / 2.0)
-                    val px = c.x + cos(a) * ringRX
-                    val pz = c.z + sin(a) * ringRZ
-                    world.spawnParticle(Particle.END_ROD, px, renderedBaseY + 0.60 * fp.heightScale, pz, 1, 0.0, 0.04, 0.0, 0.008)
-                }
+        }
+        if (!fireState.isOut && Random.nextFloat() < 0.08f) {
+            world.playSound(base, Sound.BLOCK_CAMPFIRE_CRACKLE, 0.45f, 0.85f + Random.nextFloat() * 0.3f)
+        }
+        // Lv.4 御神火の金色の暖気の輪
+        if (level >= 4 && frame.tier <= HearthFireTier.STEADY) {
+            val angle = (tickStep % 16) * (PI / 8.0)
+            repeat(4) { i ->
+                val a = angle + i * (PI / 2.0)
+                world.spawnParticle(
+                    Particle.END_ROD,
+                    c.x + cos(a) * (fp.outerX * 0.5 + 0.22), base.y + 0.60 * fp.heightScale,
+                    c.z + sin(a) * (fp.outerZ * 0.5 + 0.22), 1, 0.0, 0.04, 0.0, 0.008
+                )
             }
         }
     }

@@ -6,6 +6,7 @@ import jp.contest.winter.api.ItemId
 import jp.contest.winter.api.ZoneId
 import net.kyori.adventure.text.Component
 import jp.contest.winter.setup.MapConfigManager
+import jp.contest.winter.core.SessionDrops
 import jp.contest.winter.skill.SkillServiceImpl
 import org.bukkit.GameMode
 import org.bukkit.Material
@@ -39,7 +40,9 @@ internal class WorldBlockListener(
     private val harvest: HarvestableBlockService,
     private val snowControl: SnowControl,
     private val skills: SkillServiceImpl,
-    private val chunkTickets: ChunkTicketRegistry
+    private val chunkTickets: ChunkTicketRegistry,
+    private val canCollectIngredients: (Player) -> Boolean,
+    private val sessionId: () -> String
 ) : Listener {
     private val placed get() = rollback.playerPlacedBlocks
     private fun Player.restricted() = gameMode == GameMode.SURVIVAL || gameMode == GameMode.ADVENTURE
@@ -52,7 +55,8 @@ internal class WorldBlockListener(
             val pos = point.toBlockPos()
             return local.blockX == pos.x && local.blockZ == pos.z && local.blockY in pos.y - 1..pos.y
         }
-        return config.currentConfig.mapAnchors.nabePots.any { supports(it.point) } || config.mochiUsus.any(::supports)
+        return config.currentConfig.mapAnchors.nabePots.any { supports(it.point) } ||
+            config.mochiUsus.any(::supports) || config.shrineBoxes.any(::supports)
     }
 
     private fun inZone(block: Block) = config.zoneAt(block.location) != null
@@ -90,7 +94,7 @@ internal class WorldBlockListener(
             val waterAbove = block.type == Material.MAGMA_BLOCK && zone == ZoneId.CAVE &&
                 block.getRelative(BlockFace.UP).type == Material.WATER
             when (harvest.breakDecision(block.type, zone, waterAbove, protected)) {
-                HarvestBreak.HARVEST -> if (tryHarvest(event, key)) return
+                HarvestBreak.HARVEST -> if (tryHarvest(event, key, zone)) return
                 HarvestBreak.PROTECT -> {
                     event.isCancelled = true
                     return
@@ -101,7 +105,7 @@ internal class WorldBlockListener(
         if (!WorldBlockRules.canBreak(zones, pos, playerPlaced, protected)) event.isCancelled = true
     }
 
-    private fun tryHarvest(event: BlockBreakEvent, key: WorldBlock): Boolean {
+    private fun tryHarvest(event: BlockBreakEvent, key: WorldBlock, zone: ZoneId?): Boolean {
         val block = event.block
         val material = block.type
         val rule = harvest.ruleFor(material) ?: return false
@@ -111,7 +115,7 @@ internal class WorldBlockListener(
         }
         val original = block.blockData
         val ticket = "harvest:${key.world}:${key.pos}"
-        return harvest.harvest(key, material,
+        val harvested = harvest.harvest(key, material,
             restore = {
                 block.setBlockData(original, false)
                 chunkTickets.release(ticket)
@@ -138,12 +142,17 @@ internal class WorldBlockListener(
                 }
             }
         )
+        if (harvested && WorldBlockRules.dropsMountainMushroom(zone, material, Random.nextDouble()) &&
+            canCollectIngredients(event.player)) {
+            reward(event.player, ItemId.WILD_MUSHROOM, 1)
+        }
+        return harvested
     }
 
     private fun reward(player: Player, item: ItemId, count: Int) {
         val location = player.location
         player.inventory.addItem(skills.createItem(item, count)).values.forEach {
-            player.world.dropItem(location, it)
+            SessionDrops.drop(player.world, player.location, it, sessionId())
         }
         player.playSound(location, Sound.ENTITY_ITEM_PICKUP, 0.75f, 1.05f + Random.nextFloat() * 0.30f)
     }

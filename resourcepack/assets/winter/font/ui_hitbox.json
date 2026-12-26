@@ -83,7 +83,7 @@
     },
     {
       "type": "bitmap",
-      "file": "winter:ui/generated/hit_136_18.png",
+      "file": "winter:ui/generated/hit_90_18.png",
       "height": 18,
       "ascent": 7,
       "chars": [
@@ -92,20 +92,11 @@
     },
     {
       "type": "bitmap",
-      "file": "winter:ui/generated/hit_90_18.png",
-      "height": 18,
-      "ascent": 7,
-      "chars": [
-        "\ueb86"
-      ]
-    },
-    {
-      "type": "bitmap",
       "file": "winter:ui/generated/hit_49_27.png",
       "height": 27,
       "ascent": 7,
       "chars": [
-        "\uebc7"
+        "\uebc6"
       ]
     },
     {
@@ -114,7 +105,7 @@
       "height": 18,
       "ascent": 7,
       "chars": [
-        "\uec8b"
+        "\uec8a"
       ]
     },
     {
@@ -123,7 +114,25 @@
       "height": 18,
       "ascent": 7,
       "chars": [
-        "\uec8c"
+        "\uec8b"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "winter:ui/generated/hit_65_27.png",
+      "height": 27,
+      "ascent": 7,
+      "chars": [
+        "\uece0"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "winter:ui/generated/hit_81_27.png",
+      "height": 27,
+      "ascent": 7,
+      "chars": [
+        "\uece1"
       ]
     }
   ]

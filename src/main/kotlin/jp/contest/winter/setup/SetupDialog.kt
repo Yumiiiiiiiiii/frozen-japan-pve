@@ -7,6 +7,7 @@ import io.papermc.paper.registry.data.dialog.action.DialogAction
 import io.papermc.paper.registry.data.dialog.body.DialogBody
 import io.papermc.paper.registry.data.dialog.type.DialogType
 import jp.contest.winter.api.AnchorPoint
+import jp.contest.winter.shrine.shrineFrontYaw
 import jp.contest.winter.api.SeasonStage
 import jp.contest.winter.api.ZoneId
 import jp.contest.winter.world.HearthRegion
@@ -61,15 +62,26 @@ class SetupDialog(
     fun addSpawn(player: Player, kind: PointKind) {
         val loc = configManager.local(player.location)
         val point = AnchorPoint(loc.x, loc.y, loc.z, loc.yaw).centered()
-        val reason = configManager.spawns.exclusion(point, configManager.currentConfig.mapAnchors, configManager.hearthRegion)
+        val reason = configManager.spawnExclusion(kind, point, player.world)
         configManager.addSpawn(kind, point)
         player.sendMessage(mm.deserialize("<green>${kind.label}を登録しました ${point.coordinates()}</green>"))
         if (reason != null) player.sendMessage(mm.deserialize("<red>[警告: $reason] スポーンから除外されます。</red>"))
     }
 
-    private fun spawnSummary(kind: PointKind): String {
+    fun placeShrineBox(player: Player, replaceFirst: Boolean): Boolean {
+        val anchor = resolveTargetAnchor(player).copy(yaw = shrineFrontYaw(player.location.yaw))
+        if (!configManager.placeShrineBox(anchor, player.world, replaceFirst)) {
+            player.sendMessage(mm.deserialize("<red>この位置にはすでに設備があります。</red>"))
+            return false
+        }
+        notifySaved(player, "賽銭箱", anchor)
+        return true
+    }
+
+    private fun spawnSummary(player: Player, kind: PointKind): String {
         val points = configManager.points(kind)
-        val reasons = points.mapNotNull { configManager.spawns.exclusion(it, configManager.currentConfig.mapAnchors, configManager.hearthRegion) }
+        if (kind == PointKind.BEAR && points.isEmpty()) return "冬熊 0件（自然出現なし）"
+        val reasons = points.mapNotNull { configManager.spawnExclusion(kind, it, player.world) }
         val warnings = reasons.groupingBy { it }.eachCount().entries.joinToString(" ") { (reason, n) -> "$reason ${n}件" }
         val empty = if (points.size == reasons.size) " 有効地点なし" else ""
         return "${kind.label} ${points.size}件 <red>$warnings$empty</red>"
@@ -133,7 +145,7 @@ class SetupDialog(
                                 listOf(
                                     DialogBody.plainMessage(
                                         mm.deserialize(
-                                            "$summary\n${spawnSummary(PointKind.BANDIT)}\n${spawnSummary(PointKind.ONI)}\n" +
+                                            "$summary\n${spawnSummary(player, PointKind.BANDIT)}\n${spawnSummary(player, PointKind.ONI)}\n${spawnSummary(player, PointKind.BEAR)}\n" +
                                                 "<gray>現在ワールド: ${player.world.name}\n敵は足元、設備は視線先または足元に登録します。</gray>"
                                         )
                                     )
@@ -203,6 +215,10 @@ class SetupDialog(
                 notifySaved(p, "餅つき臼", loc)
                 openStations(p)
             },
+            btn("<gold>賽銭箱</gold> ${fmt(configManager.shrineBoxes.firstOrNull())}", "<gray>見ている場所に賽銭箱を配置</gray>") { p ->
+                placeShrineBox(p, replaceFirst = true)
+                openStations(p)
+            },
             btn("<yellow>修復資材置き場</yellow> ${fmt(a.repairDepot)}", "<gray>資材納品ポイントを配置</gray>") { p ->
                 val loc = resolveTargetAnchor(p)
                 configManager.setRepairDepot(loc, p.world)
@@ -251,6 +267,10 @@ class SetupDialog(
             },
             btn("<light_purple>雪鬼スポーン追加</light_purple> (${configManager.spawns.oni.size}件)", "足元を登録") { p ->
                 addSpawn(p, PointKind.ONI)
+                openStations(p)
+            },
+            btn("<green>冬熊スポーン追加</green> (${configManager.spawns.bears.size}件)", "裏山の足元を登録") { p ->
+                addSpawn(p, PointKind.BEAR)
                 openStations(p)
             },
             *PointKind.entries.map { kind ->
@@ -356,6 +376,7 @@ class SetupDialog(
             zoneBtn(ZoneId.BASE_TOWN),
             zoneBtn(ZoneId.BRIDGE_RIVER),
             zoneBtn(ZoneId.CITY),
+            zoneBtn(ZoneId.CAVE),
             btn("<gold>破壊エリアを追加</gold> <gray>(${configManager.namedDestructibles.size}件)</gray>", "<gray>選択範囲を自動修復対象に追加</gray>") { p ->
                 val sel = resolveSelectionOrNotify(p)
                 if (sel != null) {

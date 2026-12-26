@@ -100,6 +100,10 @@ class BaseDefenseServiceImpl(
 
     var onHearthDefeated: (() -> Unit)? = null
     internal var onStructureBroken: ((category: BaseStructureCategory, brokenCount: Int) -> Unit)? = null
+    /** 薪(備長炭を含む)が受け取られた。見た目の演出用。 */
+    var onHearthFuelAdded: (() -> Unit)? = null
+    /** 大囲炉裏がダメージを受けた。見た目の演出用。 */
+    var onHearthDamaged: ((cause: String?) -> Unit)? = null
     var onHearthDanger: ((hp: Double, maxHp: Double) -> Unit)? = null
     var onHearthLevelUp: ((newLevel: Int, spec: HearthLevelSpec, isDebug: Boolean) -> Unit)? = null
     var onHearthUpgradesReloaded: (() -> Unit)? = null
@@ -196,6 +200,7 @@ class BaseDefenseServiceImpl(
             onHearthDefeated?.invoke()
         }
         checkHearthDangerAlert()
+        if (amount > 0.0) onHearthDamaged?.invoke(cause)
     }
 
     fun tickHearthPassiveRegen(intervalSeconds: Double = 0.5, nowMillis: Long = System.currentTimeMillis()) {
@@ -234,6 +239,9 @@ class BaseDefenseServiceImpl(
         if (outcome is DeliveryOutcome.LeveledUp) {
             applyLevelSpecAfterChange(outcome.newLevel, heal = true, isDebug = false)
         }
+        if (category == HearthCostCategory.FIREWOOD &&
+            (outcome is DeliveryOutcome.LeveledUp || outcome is DeliveryOutcome.Delivered)
+        ) onHearthFuelAdded?.invoke()
         return outcome
     }
 
@@ -248,7 +256,11 @@ class BaseDefenseServiceImpl(
         val result = HearthCaveSupplies.deliverBinchotan(
             available, needed, hearthMaxHp - hearthHp, { deliverUpgradeMaterial(category, it) }, ::healHearth
         )
-        if (result.consumed > 0) playCaveSupplyEffect(player.world, steam = false)
+        if (result.consumed > 0) {
+            playCaveSupplyEffect(player.world, steam = false)
+            // 強化に使わず回復だけでくべた場合も炎は大きくなる
+            if (result.firewood == 0) onHearthFuelAdded?.invoke()
+        }
         return result
     }
 

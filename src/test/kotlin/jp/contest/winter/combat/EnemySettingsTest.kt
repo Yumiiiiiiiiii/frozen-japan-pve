@@ -30,6 +30,29 @@ class EnemySettingsTest {
     }
 
     @Test
+    fun `冬熊は旧ファイルでも既定の能力を使い設定変更は他の敵に波及しない`() {
+        val profile = EnemyProfile.resolve(EnemyType.WINTER_BEAR, "winter_bear")
+        assertEquals(EnemyProfile.WINTER_BEAR, profile)
+        val yaml = YamlConfiguration().apply { set("winter_bandit.max-hp", 33) }
+        val defaults = EnemySettings.parse(yaml)[profile]
+        assertEquals(EnemyStats(70.0, 0.25, 6.0, 0.0, kotlin.math.sqrt(0.67 / 43.0),
+            kotlin.math.sqrt(5.0 / 43.0), 0.8, 1.0), defaults)
+        yaml.set("winter_bear.max-hp", 90)
+        yaml.set("winter_bear.player-count-hp-step", 0.5)
+        yaml.set("winter_bear.attack-damage", 7.5)
+        yaml.set("winter_bear.walk-speed", 0.15)
+        yaml.set("winter_bear.run-speed", 0.4)
+        yaml.set("winter_bear.knockback-resistance", 0.6)
+        yaml.set("winter_bear.scale", 1.25)
+        val changed = EnemySettings.parse(yaml)
+        assertEquals(EnemyStats(90.0, 0.5, 7.5, 0.0, 0.15, 0.4, 0.6, 1.25), changed[profile])
+        assertEquals(180.0, changed[profile].maxHp * changed[profile].hpMultiplier(2))
+        assertEquals(33.0, changed[EnemyProfile.BANDIT].maxHp)
+        yaml.set("winter_bear.run-speed", Double.NaN)
+        assertThrows(IllegalArgumentException::class.java) { EnemySettings.parse(yaml) }
+    }
+
+    @Test
     fun editsApplyToTheirOwnProfileAndMalformedValuesAreRejected() {
         val yaml = YamlConfiguration().apply {
             loadFromString("""
@@ -74,5 +97,31 @@ class EnemySettingsTest {
         }
         assertTrue(tryAttachEnemyModel(bridge(true, true, true), mob, "winter_bandit", 1.0f))
         assertFalse(invisible)
+    }
+
+    @Test
+    fun `モデル未読込の間は失敗に数えず、再読み込みで失われたら数え直す`() {
+        fun EnemyModelAttachState.ticksUntilReady(): Int {
+            var ticks = 0
+            while (!ready(2L)) {
+                ticks += 2
+                assertTrue(ticks <= 40, "再試行されません")
+            }
+            return ticks
+        }
+        val state = EnemyModelAttachState()
+        assertTrue(state.ready(2L))
+        repeat(10) {
+            state.failed(modelLoaded = false)
+            assertEquals(20, state.ticksUntilReady())
+        }
+        repeat(EnemyModelAttachState.MAX_FAILURES) { state.failed(modelLoaded = true) }
+        assertTrue(state.givenUp)
+        assertFalse(state.ready(2L))
+        repeat(5) {
+            state.lost()
+            assertEquals(20, state.ticksUntilReady())
+            state.succeeded()
+        }
     }
 }

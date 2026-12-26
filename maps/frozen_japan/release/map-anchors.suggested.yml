@@ -44,6 +44,13 @@ player-spawns:
     pitch: 0.0
 
 stations:
+  # 本殿の石段と鳥居の間。正面は東（+X）。
+  shrine-boxes:
+    - x: -78.5
+      y: 109.0
+      z: -31.5
+      yaw: -90.0
+      pitch: 0.0
   hearth:
     x: 0.5
     y: 65.0
@@ -153,6 +160,20 @@ zones:
     max-z: 265
 
 enemy-spawns:
+  # 北門から続く林道
+  bear_spawn:
+    - x: -4.5
+      y: 66.0
+      z: -46.5
+    - x: -8.5
+      y: 66.0
+      z: -57.5
+    - x: -5.5
+      y: 66.0
+      z: -77.5
+    - x: -1.5
+      y: 66.0
+      z: -84.5
   city-bandits:
     - x: 4.5
       y: 65.0

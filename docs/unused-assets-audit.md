@@ -14,9 +14,9 @@
 ### 1-1. `winter_enemy_models.zip`（全18 `.bbmodel`）
 - **同期状態:** 敵7種・プロップ11種のすべてが `assets/bettermodel/{enemies,props}/` と **SHA-256 完全一致**。
 - **埋め込みテクスチャ:** 各 `.bbmodel` に1枚ずつ計18枚。`docs/models/VALIDATION.md` で言及されている `yukioni_emissive.png` は zip 内にも `yukioni.bbmodel` 内にも存在しない。
-- **未使用の敵モデル（3種）:** `winter_bandit_sled`, `bandit_sled`, `winter_bear`（`winter_bear` は `AGENTS.md` §5 により通常湧き廃止）。
+- **未使用の敵モデル（2種）:** `winter_bandit_sled`, `bandit_sled`。
 - **未使用のプロップモデル（6種）:** `mochi_stretched`, `zunda_splat`, `furoshiki_food`, `loot_sack`, `rice_bale`, `bandit_mallet`。
-- **使用中の敵モデル（4種）:** `winter_bandit`（重み50）, `winter_bandit_firewood`（重み25）, `winter_bandit_food`（重み25）, `yukioni`。
+- **使用中の敵モデル（5種）:** `winter_bear`（裏山）, `winter_bandit`（重み50）, `winter_bandit_firewood`（重み25）, `winter_bandit_food`（重み25）, `yukioni`。
 - **使用中のプロップモデル（5種）:**
   - `giant_snowball` ← `prop-bindings.oni_snow_boulder`（`spin` のみ再生）
   - `yakimochi` ← `prop-bindings.mochi_projectile_roasted`（`idle` のみ再生）
@@ -41,7 +41,6 @@
 |---|---|---|---|---:|---:|---|
 | 敵 | `winter_bandit_sled` | `enemies/winter_bandit_sled.bbmodel` | `winter_bandit_sled.png` (256x256) | 201 | 54 | `models.yml` 登録済 / `enemy-bindings` 未割当（ソリ引き手） |
 | 敵 | `bandit_sled` | `enemies/bandit_sled.bbmodel` | `bandit_sled.png` (256x256) | 111 | 12 | `models.yml` 登録済 / `enemy-bindings` 未割当（荷台ソリ） |
-| 敵 | `winter_bear` | `enemies/winter_bear.bbmodel` | `winter_bear.png` (512x256) | 276 | 23 | `models.yml` 登録済 / `AGENTS.md` §5 で通常湧き廃止 |
 | プロップ | `mochi_stretched` | `props/mochi_stretched.bbmodel` | `mochi_stretched.png` (128x128) | 7 | 2 | `models.yml` 登録済 / `prop-bindings` 未割当（現在は `BlockDisplay`） |
 | プロップ | `zunda_splat` | `props/zunda_splat.bbmodel` | `zunda_splat.png` (128x128) | 6 | 2 | `models.yml` 登録済 / `prop-bindings` 未割当（ずんだ未実装） |
 | プロップ | `furoshiki_food` | `props/furoshiki_food.bbmodel` | `furoshiki_food.png` (128x128) | 17 | 0 | `models.yml` 登録済 / `prop-bindings` 未割当（静的） |
@@ -386,7 +385,7 @@
 - `mochi_stretched` はスケールキーフレームの BetterModel 3.x 実機挙動を確認してから `BlockDisplay` 置換を検討する。
 
 #### ⑨ `winter_bear.bbmodel`（冬熊）
-- `AGENTS.md` §5 で通常湧き廃止のため温存。将来別モード（裏山防衛など）を実装する場合、`stand_up` → `roar` → `mochi_nose` / `mochi_mouth_hit` のギミックとして転用可能。
+- 裏山の縄張りを守る冬熊に使用。`stand_up` → `roar` の咆哮中に口を狙える。
 
 ---
 

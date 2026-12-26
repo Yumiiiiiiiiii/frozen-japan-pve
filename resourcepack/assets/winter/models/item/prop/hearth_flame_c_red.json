@@ -1,0 +1,165 @@
+{
+ "textures": {
+  "0": "winter:item/prop/hearth_flame_c_red",
+  "particle": "winter:item/prop/hearth_flame_c_red"
+ },
+ "elements": [
+  {
+   "from": [
+    0,
+    0.09567085809127245,
+    7.75
+   ],
+   "to": [
+    16,
+    0.09567085809127245,
+    8.25
+   ],
+   "shade": false,
+   "light_emission": 15,
+   "rotation": {
+    "origin": [
+     8,
+     0.09567085809127245,
+     8
+    ],
+    "axis": "x",
+    "angle": -22.5
+   },
+   "faces": {
+    "up": {
+     "uv": [
+      0,
+      16,
+      16,
+      0
+     ],
+     "texture": "#0"
+    }
+   }
+  },
+  {
+   "from": [
+    0,
+    0.09567085809127245,
+    7.75
+   ],
+   "to": [
+    16,
+    0.09567085809127245,
+    8.25
+   ],
+   "shade": false,
+   "light_emission": 15,
+   "rotation": {
+    "origin": [
+     8,
+     0.09567085809127245,
+     8
+    ],
+    "axis": "x",
+    "angle": 22.5
+   },
+   "faces": {
+    "up": {
+     "uv": [
+      0,
+      0,
+      16,
+      16
+     ],
+     "texture": "#0"
+    }
+   }
+  },
+  {
+   "from": [
+    7.75,
+    0.09567085809127245,
+    0
+   ],
+   "to": [
+    8.25,
+    0.09567085809127245,
+    16
+   ],
+   "shade": false,
+   "light_emission": 15,
+   "rotation": {
+    "origin": [
+     8,
+     0.09567085809127245,
+     8
+    ],
+    "axis": "z",
+    "angle": 22.5
+   },
+   "faces": {
+    "up": {
+     "uv": [
+      0,
+      0,
+      16,
+      16
+     ],
+     "texture": "#0",
+     "rotation": 90
+    }
+   }
+  },
+  {
+   "from": [
+    7.75,
+    0.09567085809127245,
+    0
+   ],
+   "to": [
+    8.25,
+    0.09567085809127245,
+    16
+   ],
+   "shade": false,
+   "light_emission": 15,
+   "rotation": {
+    "origin": [
+     8,
+     0.09567085809127245,
+     8
+    ],
+    "axis": "z",
+    "angle": -22.5
+   },
+   "faces": {
+    "up": {
+     "uv": [
+      0,
+      0,
+      16,
+      16
+     ],
+     "texture": "#0",
+     "rotation": 270
+    }
+   }
+  }
+ ],
+ "display": {
+  "fixed": {
+   "rotation": [
+    0,
+    0,
+    0
+   ],
+   "translation": [
+    0,
+    8,
+    0
+   ],
+   "scale": [
+    1,
+    1,
+    1
+   ]
+  }
+ }
+}

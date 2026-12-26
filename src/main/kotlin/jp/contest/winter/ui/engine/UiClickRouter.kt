@@ -7,6 +7,7 @@ import jp.contest.winter.api.SkillId
 import jp.contest.winter.combat.AllySummonBalance
 import jp.contest.winter.combat.AllySummonService
 import jp.contest.winter.combat.AllyType
+import jp.contest.winter.cooking.NabeStationService
 import jp.contest.winter.core.SessionServiceImpl
 import jp.contest.winter.skill.SkillServiceImpl
 import jp.contest.winter.temp.TemperatureServiceImpl
@@ -15,6 +16,7 @@ import net.kyori.adventure.text.Component
 import org.bukkit.GameMode
 import org.bukkit.Sound
 import org.bukkit.entity.Player
+import java.util.UUID
 import java.util.WeakHashMap
 import kotlin.time.Duration.Companion.minutes
 import kotlin.math.roundToInt
@@ -25,6 +27,7 @@ internal class UiClickRouter(
     private val temp: () -> TemperatureServiceImpl,
     private val skill: () -> SkillServiceImpl,
     private val allies: () -> AllySummonService,
+    private val nabe: NabeStationService,
     private val details: (Player, String) -> Unit
 ) {
     private data class View(val screen: String, val session: String, val selected: String, val expires: Long,
@@ -72,14 +75,17 @@ internal class UiClickRouter(
 
     fun show(player: Player, id: String, title: String, fields: List<Overlay>,
              tips: Map<String, String> = emptyMap(), selectedAction: String? = null,
+             textHover: Set<String> = emptySet(), actionBlocked: Boolean = false,
              handle: (Player, String) -> Unit) {
         if (!player.isOnline || !player.hasPermission("winter.ui")) return
-        val commandId = id + "_" + java.util.UUID.randomUUID()
-        val screen = screens.getValue(id).withSelection(selectedAction).copy(id = commandId)
+        val commandId = id + "_" + UUID.randomUUID()
+        val selectedScreen = screens.getValue(id).withSelection(selectedAction)
+        val screen = selectedScreen.withSelection("execute_blocked".takeIf { actionBlocked }).copy(id = commandId)
         views[player] = View(id, session().sessionId, "", System.nanoTime() + 5.minutes.inWholeNanoseconds,
             commandId, handle)
         player.showDialog(CanvasDialogBuilder.build(screen, fields, tips, shaders[player] != false, title,
-            heights[player] ?: 480, keepOpen = id in setOf("lobby", "frozen_sos", "gallery")))
+            heights[player] ?: 480, keepOpen = id in RecipeBook.pages || id in setOf("lobby", "frozen_sos", "gallery"),
+            textHover = textHover))
     }
 
     fun height(player: Player, pixels: Int) {
@@ -100,19 +106,8 @@ internal class UiClickRouter(
             ?: template.buttons.firstOrNull { it.hover != null }
         val screen = template.withSelection(choice?.id)
         val counts = skill().buildInventoryItemCounts(p)
-        fun count(item: ItemId) = counts[item] ?: 0
         val fields = mutableListOf<Overlay>()
         val tips = mutableMapOf<String, String>()
-        fun materials(cost: Map<ItemId, Int>) {
-            cost.entries.take(3).forEachIndexed { i, (item, need) ->
-                val have = count(item)
-                val ok = have >= need
-                fields += screen.field("material$i", item.displayName)
-                val check = if (ok) "✓" else ""
-                fields += screen.field("count$i", "$check$have/$need", if (ok) 0x238452 else 0xC04021)
-            }
-            fields += screen.field("stock", "${count(ItemId.FIREWOOD)}/${count(ItemId.SCRAP)}")
-        }
         when (id) {
             "base" -> with(base()) {
                 val sleep = session().getSleepStatus()
@@ -174,14 +169,14 @@ internal class UiClickRouter(
                 for ((key, type) in mapOf("snow" to AllyType.SNOWMAN, "dog" to AllyType.DOG)) {
                     val cost = AllySummonBalance.costFor(type)
                     tips["select_$key"] = cost.entries.joinToString("  ") { (item, need) ->
-                        "${item.displayName} ${count(item)}/$need"
+                        "${item.displayName} ${counts[item] ?: 0}/$need"
                     }
-                    if (key == choice?.hover) materials(cost)
+                    if (key == choice?.hover) fields += screen.materialFields(cost, counts)
                 }
                 tips["details"] = "必要素材・キット作成"
             }
             "craft" -> {
-                tips["recipes"] = "全レシピ・携帯カイロ・応急修復材・雪上軽トラ"
+                tips["recipes"] = "レシピ帳・技術クラフト一覧（携帯カイロ・応急修復材・雪上軽トラなど）"
                 val recipes = skill().getRecipes().associateBy { it.id }
                 for (b in screen.buttons.filter { it.hover != null }) {
                     val r = recipes[b.hover] ?: continue
@@ -189,7 +184,9 @@ internal class UiClickRouter(
                         r.ingredients.entries.joinToString("  ") { (item, n) -> "${item.displayName} ×$n" }
                     if (b != choice) continue
                     fields += screen.field("level", "Lv${skill().getSkillLevel(p.uniqueId, r.requiredSkill)}/${r.requiredLevel}")
-                    materials(r.ingredients)
+                    val inventory = if (r.requiredSkill == SkillId.COOKING)
+                        skill().buildInventoryItemCounts(p, SkillId.COOKING) else counts
+                    fields += screen.materialFields(r.ingredients, inventory)
                     if (r.requiredSkill == SkillId.COOKING) tips["execute"] = "大鍋の調理レシピを開く"
                 }
             }
@@ -198,6 +195,83 @@ internal class UiClickRouter(
         if (notifyChat && feedback.isNotBlank()) p.sendMessage(Component.text(feedback))
         p.showDialog(CanvasDialogBuilder.build(screen, fields, tips, shaders[p] != false,
             feedback.ifBlank { "冬囲い工房" }, heights[p] ?: 480, keepOpen = true))
+    }
+
+    fun openRecipes(p: Player, selected: String = "", pot: UUID? = null, feedback: String = "") {
+        if (!p.isOnline || !p.hasPermission("winter.ui")) return
+        val id = RecipeBook.pageFor(selected) ?: "recipes"
+        val screen = screens.getValue(id)
+        val tiles = screen.buttons.filter { it.hover != null }
+        val choice = tiles.firstOrNull { it.hover == selected } ?: tiles.first()
+        val key = requireNotNull(choice.hover)
+        val service = skill()
+        val recipes = service.getRecipes(SkillId.COOKING).associateBy { it.id.lowercase() }
+        val counts = service.buildInventoryItemCounts(p, SkillId.COOKING)
+        val recipe = recipes[key]
+        val teamLevel = nabe.resolveTeamMaxCookingLevel()
+        val personalLevel = service.getSkillLevel(p.uniqueId, SkillId.COOKING)
+        val direct = RecipeBook.usesDirectCraft(recipe, pot != null)
+        val tileIssues = tiles.associate { tile ->
+            val tileRecipe = recipes[tile.hover]
+            val tileDirect = RecipeBook.usesDirectCraft(tileRecipe, pot != null)
+            val tileLevel = if (tileDirect) personalLevel else teamLevel
+            tile.id to RecipeBook.tileIssue(tileRecipe, counts, tileLevel, tileDirect) { items ->
+                service.matchCookingRecipe(items, tileLevel)?.entry
+            }
+        }
+        val actionIssue = when {
+            recipe == null -> RecipeBook.unavailable
+            pot != null -> nabe.transferIssue(p, pot, recipe, counts, teamLevel)
+            !direct -> RecipeBook.potRequired
+            !canCraftCookingAmmo(p) -> RecipeBook.participantRequired
+            else -> tileIssues.getValue(choice.id)
+        }
+        val level = if (direct) personalLevel else teamLevel
+        val marks = tiles.mapNotNull { RecipeBook.tileMark(screen, requireNotNull(it.hover), tileIssues.getValue(it.id)) }
+        val fields = RecipeBook.fields(screen, choice.label, recipe, counts, level, direct, actionIssue) + marks
+        val tips = tiles.associate { b ->
+            b.id to (recipes[b.hover]?.let { RecipeBook.tooltip(it, counts, tileIssues.getValue(b.id), b == choice) }
+                ?: RecipeBook.unavailable.message)
+        }.toMutableMap()
+        tips["execute"] = RecipeBook.actionTooltip(direct, actionIssue)
+        tips["details"] = "料理・技術クラフトの全レシピ"
+        val textHover = tiles.filter { tile ->
+            val item = requireNotNull(tile.hover)
+            item !in recipes || recipes[item] != service.bundledCooking[item]
+        }.map { it.id }.toSet()
+        show(p, id, feedback.ifBlank { "レシピ帳" }, fields, tips, choice.id,
+            textHover + choice.id, actionBlocked = actionIssue != null) { actor, action ->
+            when (action) {
+                "close" -> actor.closeDialog()
+                "craft" -> open(actor, "craft", key)
+                "details" -> details(actor, "craft")
+                "recipes", "recipes2" -> {
+                    val first = screens.getValue(action).buttons.first { it.hover != null }
+                    openRecipes(actor, if (action == id) key else requireNotNull(first.hover), pot)
+                }
+                "execute" -> {
+                    val current = service.getRecipes(SkillId.COOKING).singleOrNull { it.id.equals(key, true) }
+                    val message = when {
+                        current == null || current != recipe -> RecipeBook.unavailable.message
+                        pot != null -> nabe.transferRecipe(actor, pot, key)
+                        !direct -> RecipeBook.POT_HELP
+                        !canCraftCookingAmmo(actor) -> RecipeBook.participantRequired.message
+                        else -> service.craftCookingRecipe(actor, key).message
+                    }
+                    if (message == null) actor.closeDialog() else {
+                        actor.sendMessage(Component.text(message))
+                        openRecipes(actor, key, pot, message)
+                    }
+                }
+                else -> tiles.singleOrNull { it.id == action }?.hover?.let { openRecipes(actor, it, pot) }
+            }
+        }
+    }
+
+    private fun canCraftCookingAmmo(player: Player): Boolean {
+        val game = session()
+        return allowed(!player.isDead && player.gameMode != GameMode.SPECTATOR,
+            game.phase == GamePhase.ACTIVE, player.uniqueId in game.getParticipants(), temp().isFrozen(player.uniqueId))
     }
 
     // Brigadier のプレイヤーコマンドからメインスレッドで呼び出す。
@@ -218,6 +292,9 @@ internal class UiClickRouter(
         }
         when {
             action == "close" -> return p.closeDialog()
+            action == "recipes" -> return openRecipes(p, view.selected)
+            action == "execute" && view.screen == "craft" && RecipeBook.pageFor(view.selected) != null ->
+                return openRecipes(p, view.selected)
             action in screens -> return open(p, action, view.selected)
             button.hover != null -> return open(p, id, button.hover)
             action == "refresh" -> return open(p, id, view.selected)
@@ -231,7 +308,7 @@ internal class UiClickRouter(
         val counts = service.buildInventoryItemCounts(p)
         var notifyChat = true
         val message = when (action) {
-            "details", "recipes" -> return details(p, if (action == "recipes") "craft" else id)
+            "details" -> return details(p, id)
             "execute" -> {
                 val recipe = service.getRecipes().singleOrNull { it.id == view.selected }
                 when {

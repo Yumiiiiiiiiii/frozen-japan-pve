@@ -39,6 +39,7 @@ import jp.contest.winter.setup.MapConfigManager
 import jp.contest.winter.setup.SetupDialog
 import jp.contest.winter.setup.PointKind
 import jp.contest.winter.setup.coordinates
+import jp.contest.winter.shrine.ShrineBoxStation
 import jp.contest.winter.combat.GateChoice
 import jp.contest.winter.setup.SetupWandController
 import jp.contest.winter.setup.WorldEditSelectionBridge
@@ -75,6 +76,7 @@ object WinterCommand {
         skillImpl: SkillServiceImpl,
         nabeStationService: NabeStationService,
         mochiUsuStation: MochiUsuStation,
+        shrineBoxStation: ShrineBoxStation,
         dialogService: DialogService,
         mapConfigManager: MapConfigManager,
         setupWandController: SetupWandController,
@@ -351,6 +353,7 @@ object WinterCommand {
             .then(
                 Commands.literal("spawn")
                     .requires { WinterPermissions.hasAdmin(it) }
+                    .then(debugSpawnType("winter_bear", combatImpl, EnemyType.WINTER_BEAR))
                     .then(debugSpawnType("bandit", combatImpl, EnemyType.BANDIT))
                     .then(debugSpawnType("snow_oni", combatImpl, EnemyType.SNOW_ONI))
                     .then(debugSpawnType("oni_minion", combatImpl, EnemyType.ONI_MINION))
@@ -501,7 +504,7 @@ object WinterCommand {
                                 val target = resolveTargetPlayer(ctx, null) ?: return@executes 0
                                 val value = DoubleArgumentType.getDouble(ctx, "value")
                                 hudImpl.attachPlayer(target)
-                                temperatureImpl.setBodyTemperature(target.uniqueId, value)
+                                temperatureImpl.setDebugBodyTemperature(target.uniqueId, value)
                                 ctx.source.sender.sendMessage(
                                     miniMessage.deserialize("<aqua>${target.name} の体温を設定:</aqua> <white>${value}</white>")
                                 )
@@ -514,7 +517,7 @@ object WinterCommand {
                                         val target = resolveTargetPlayer(ctx, name) ?: return@executes 0
                                         val value = DoubleArgumentType.getDouble(ctx, "value")
                                         hudImpl.attachPlayer(target)
-                                        temperatureImpl.setBodyTemperature(target.uniqueId, value)
+                                        temperatureImpl.setDebugBodyTemperature(target.uniqueId, value)
                                         ctx.source.sender.sendMessage(
                                             miniMessage.deserialize("<aqua>${target.name} の体温を設定:</aqua> <white>${value}</white>")
                                         )
@@ -652,7 +655,7 @@ object WinterCommand {
                     .requires { WinterPermissions.hasAdmin(it) }
                     .then(Commands.literal("hub")
                         .executes { ctx ->
-                            DialogTestScreens.verifyHub()
+                            DialogTestScreens.verifyHub(skillImpl.getRecipes(SkillId.COOKING))
                             ctx.source.sender.sendMessage(Component.text("全Canvas画面の生成成功（固定・通常ホバー）"))
                             Command.SINGLE_SUCCESS
                         })
@@ -683,13 +686,10 @@ object WinterCommand {
                         Commands.argument("itemId", StringArgumentType.word())
                             .suggests { _, builder ->
                                 val input = builder.remainingLowerCase
-                                ItemId.entries.forEach { item ->
+                                ItemCatalog.entries.forEach { item ->
                                     if (item.key.startsWith(input)) {
                                         builder.suggest(item.key, LiteralMessage(item.displayName))
                                     }
-                                }
-                                if ("yaminabe".startsWith(input)) {
-                                    builder.suggest("yaminabe", LiteralMessage("温かい闇鍋"))
                                 }
                                 builder.buildFuture()
                             }
@@ -767,6 +767,11 @@ object WinterCommand {
                     )
             )
             .then(
+                Commands.literal("recipes")
+                    .requires { it.sender.hasPermission(WinterPermissions.UI) }
+                    .executes { ctx -> openDialogWith(ctx) { dialogService.openRecipes(it) } }
+            )
+            .then(
                 Commands.literal("ui")
                     .requires { it.sender.hasPermission(WinterPermissions.UI) }
                     .then(Commands.literal("height")
@@ -805,6 +810,7 @@ object WinterCommand {
                     .then(Commands.literal("custom").executes { ctx -> openDialogWith(ctx) { dialogService.openCustomConfig(it) } })
                     .then(Commands.literal("base").executes { ctx -> openDialogWith(ctx) { dialogService.openBaseDashboard(it) } })
                     .then(Commands.literal("cold").executes { ctx -> openDialogWith(ctx) { dialogService.openColdDiagnosis(it) } })
+                    .then(Commands.literal("recipes").executes { ctx -> openDialogWith(ctx) { dialogService.openRecipes(it) } })
                     .then(Commands.literal("recipe").executes { ctx -> openDialogWith(ctx) { dialogService.openRecipeCraft(it) } })
                     .then(Commands.literal("ally").executes { ctx -> openDialogWith(ctx) { dialogService.openAllySummon(it) } })
                     .then(Commands.literal("hud")
@@ -842,6 +848,30 @@ object WinterCommand {
                                 ctx.source.sender.sendMessage(miniMessage.deserialize(msg))
                                 Command.SINGLE_SUCCESS
                             }
+                    )
+            )
+            .then(
+                Commands.literal("debug")
+                    .requires { WinterPermissions.hasAdmin(it) }
+                    .then(
+                        Commands.literal("shrine")
+                            .then(
+                                Commands.literal("spin")
+                                    .executes { ctx ->
+                                        val player = requirePlayer(ctx) ?: return@executes 0
+                                        if (shrineBoxStation.debugSpin(player)) Command.SINGLE_SUCCESS else 0
+                                    }
+                                    .then(Commands.argument("fortune", StringArgumentType.word()).executes { ctx ->
+                                        val player = requirePlayer(ctx) ?: return@executes 0
+                                        val fortune = StringArgumentType.getString(ctx, "fortune")
+                                        if (shrineBoxStation.debugSpin(player, fortune)) Command.SINGLE_SUCCESS else 0
+                                    })
+                            )
+                            .then(Commands.literal("reload").executes { ctx ->
+                                shrineBoxStation.reload()
+                                ctx.source.sender.sendMessage(Component.text("賽銭箱の設定を再読込しました。"))
+                                Command.SINGLE_SUCCESS
+                            })
                     )
             )
             .then(
@@ -1111,6 +1141,7 @@ object WinterCommand {
                             .then(Commands.literal("hearth_pos2").executes { ctx -> setupSetHearthPos(ctx, setupDialog, mapConfigManager, isPos1 = false) })
                             .then(Commands.literal("nabe").executes { ctx -> setupSetStation(ctx, setupDialog, mapConfigManager, "nabe") })
                             .then(Commands.literal("mochi_usu").executes { ctx -> setupSetStation(ctx, setupDialog, mapConfigManager, "mochi_usu") })
+                            .then(Commands.literal("shrine_box").executes { ctx -> setupSetStation(ctx, setupDialog, mapConfigManager, "shrine_box") })
                             .then(Commands.literal("repair").executes { ctx -> setupSetStation(ctx, setupDialog, mapConfigManager, "repair") })
                             .then(Commands.literal("dashboard").executes { ctx -> setupSetStation(ctx, setupDialog, mapConfigManager, "dashboard") })
                             .then(Commands.literal("garage").executes { ctx -> setupSetStation(ctx, setupDialog, mapConfigManager, "garage") })
@@ -1122,17 +1153,21 @@ object WinterCommand {
                         Commands.literal("add")
                             .then(Commands.literal("nabe").executes { ctx -> setupAddPoint(ctx, setupDialog, mapConfigManager, "nabe") })
                             .then(Commands.literal("mochi_usu").executes { ctx -> setupAddPoint(ctx, setupDialog, mapConfigManager, "mochi_usu") })
+                            .then(Commands.literal("shrine_box").executes { ctx -> setupAddPoint(ctx, setupDialog, mapConfigManager, "shrine_box") })
                             .then(Commands.literal("futon").executes { ctx -> setupAddPoint(ctx, setupDialog, mapConfigManager, "futon") })
                             .then(Commands.literal("enemy_waypoint").executes { ctx -> setupAddPoint(ctx, setupDialog, mapConfigManager, "enemy_waypoint") })
+                            .then(Commands.literal("bear_spawn").executes { ctx -> setupAddPoint(ctx, setupDialog, mapConfigManager, "bear_spawn") })
                             .then(Commands.literal("bandit_spawn").executes { ctx -> setupAddPoint(ctx, setupDialog, mapConfigManager, "bandit_spawn") })
                             .then(Commands.literal("oni_spawn").executes { ctx -> setupAddPoint(ctx, setupDialog, mapConfigManager, "oni_spawn") })
                     )
                     .then(
-                        Commands.literal("zone")
-                            .then(Commands.literal("mountain").executes { ctx -> setupSetZone(ctx, setupWandController, mapConfigManager, ZoneId.MOUNTAIN) })
-                            .then(Commands.literal("base_town").executes { ctx -> setupSetZone(ctx, setupWandController, mapConfigManager, ZoneId.BASE_TOWN) })
-                            .then(Commands.literal("bridge_river").executes { ctx -> setupSetZone(ctx, setupWandController, mapConfigManager, ZoneId.BRIDGE_RIVER) })
-                            .then(Commands.literal("city").executes { ctx -> setupSetZone(ctx, setupWandController, mapConfigManager, ZoneId.CITY) })
+                        Commands.literal("zone").apply {
+                            ZoneId.entries.forEach { zone ->
+                                then(Commands.literal(zone.name.lowercase()).executes { ctx ->
+                                    setupSetZone(ctx, setupWandController, mapConfigManager, zone)
+                                })
+                            }
+                        }
                     )
                     .then(
                         Commands.literal("destructible")
@@ -1382,8 +1417,8 @@ object WinterCommand {
         }
         val itemId = ItemId.fromKey(raw) ?: runCatching { ItemId.valueOf(raw.uppercase()) }.getOrNull()
         if (itemId == null) {
-            val validKeys = ItemId.entries.joinToString(", ") { it.key }
-            player.sendMessage(miniMessage.deserialize("<red>不明なアイテムID: $raw</red>\n<gray>有効: $validKeys, yaminabe</gray>"))
+            val validKeys = ItemCatalog.entries.joinToString(", ") { it.key }
+            player.sendMessage(miniMessage.deserialize("<red>不明なアイテムID: $raw</red>\n<gray>有効: $validKeys</gray>"))
             return 0
         }
         player.inventory.addItem(skillImpl.createItem(itemId, amount))
@@ -1576,6 +1611,9 @@ object WinterCommand {
         target: String
     ): Int {
         val p = requirePlayer(ctx) ?: return 0
+        if (target == PointKind.SHRINE.key) {
+            return if (setupDialog.placeShrineBox(p, replaceFirst = true)) Command.SINGLE_SUCCESS else 0
+        }
         val anchor = setupDialog.resolveTargetAnchor(p)
         when (target) {
             "hearth" -> mapConfigManager.setHearth(anchor, p.world)
@@ -1606,7 +1644,7 @@ object WinterCommand {
                     sender.sendMessage(miniMessage.deserialize("<gold>${kind.label}（${points.size}件）</gold>"))
                     points.forEachIndexed { i, point ->
                         val reason = if (!kind.isEnemySpawn) null else
-                            manager.spawns.exclusion(point, manager.currentConfig.mapAnchors)
+                            manager.spawnExclusion(kind, point, (sender as? Player)?.world)
                         val warning = reason?.let { " <red>[警告: $it]</red>" }.orEmpty()
                         sender.sendMessage(miniMessage.deserialize("#${i + 1} ${point.coordinates()}$warning"))
                     }
@@ -1651,12 +1689,14 @@ object WinterCommand {
         target: String
     ): Int {
         val p = requirePlayer(ctx) ?: return 0
-        if (target == "nabe" || target == "mochi_usu") {
+        if (target == PointKind.SHRINE.key) {
+            return if (setupDialog.placeShrineBox(p, replaceFirst = false)) Command.SINGLE_SUCCESS else 0
+        } else if (target == "nabe" || target == "mochi_usu") {
             val kind = PointKind.entries.first { it.key == target }
             val loc = mapConfigManager.local(p.location)
             val point = AnchorPoint(loc.x, loc.y, loc.z, loc.yaw)
             if (!mapConfigManager.addCookingStation(kind, point, p.world)) {
-                p.sendMessage(miniMessage.deserialize("<red>この位置にはすでに調理設備があります。</red>"))
+                p.sendMessage(miniMessage.deserialize("<red>この位置にはすでに設備があります。</red>"))
                 return 0
             }
             p.sendMessage(miniMessage.deserialize("<green>${kind.label}を追加しました ${point.coordinates()}</green>"))
@@ -1787,7 +1827,7 @@ object WinterCommand {
             miniMessage.deserialize(
                 "<gold><bold>[戦闘ステータス]</bold></gold>\n" +
                     "<gray>ステージ:</gray> <yellow>${snap.activeStage.displayName}</yellow> / <gray>湧き:</gray> $spawningText <gray>(圧力Lv.${snap.escalationTier})</gray>\n" +
-                    "<gray>敵数:</gray> <white>合計 ${snap.totalEnemies}</white> <gray>(野盗: ${snap.banditCount} / 雪鬼: ${snap.snowOniCount} / 子分: ${snap.minionCount})</gray>\n" +
+                    "<gray>敵数:</gray> <white>合計 ${snap.totalEnemies}</white> <gray>(野盗: ${snap.banditCount} / 雪鬼: ${snap.snowOniCount} / 子分: ${snap.minionCount} / 冬熊: ${snap.bearCount})</gray>\n" +
                     "<gray>雪鬼HP:</gray> $bossText\n" +
                     "<gray>伸びる餅稼働数:</gray> <white>${snap.activeStretchingMochiCount}</white>"
             )

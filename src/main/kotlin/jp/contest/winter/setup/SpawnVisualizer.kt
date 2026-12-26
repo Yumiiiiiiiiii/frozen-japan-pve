@@ -112,7 +112,7 @@ class SpawnVisualizer(
                 val loc = placement.shift(point).toLocation(world)
                 if (!world.isChunkLoaded(loc.blockX shr 4, loc.blockZ shr 4)) return@forEachIndexed
                 val reason = if (kind.isEnemySpawn) {
-                    manager.spawns.exclusion(point, manager.currentConfig.mapAnchors, manager.hearthRegion)
+                    manager.spawnExclusion(kind, point, world)
                 } else null
                 val waypoint = kind == PointKind.ENEMY_WAYPOINT
                 val bandit = kind == PointKind.BANDIT
@@ -120,6 +120,7 @@ class SpawnVisualizer(
                 if (key !in preview.labels) {
                     val color = when {
                         waypoint -> NamedTextColor.AQUA
+                        kind == PointKind.BEAR -> NamedTextColor.GREEN
                         bandit -> NamedTextColor.GOLD
                         else -> NamedTextColor.LIGHT_PURPLE
                     }
@@ -139,6 +140,7 @@ class SpawnVisualizer(
                 val color = when {
                     reason != null -> if (preview.remaining % 2 == 0) Color.RED else Color.BLACK
                     waypoint -> Color.AQUA
+                    kind == PointKind.BEAR -> Color.LIME
                     bandit -> Color.ORANGE
                     else -> Color.PURPLE
                 }
@@ -150,6 +152,10 @@ class SpawnVisualizer(
                     val angle = i * PI / 8
                     dot(0.8 * cos(angle), 0.1, 0.8 * sin(angle))
                     dot(0.0, 0.1 + i * 0.28, 0.0)
+                }
+                if (kind == PointKind.SHRINE) {
+                    val front = loc.clone().apply { pitch = 0f }.direction
+                    repeat(6) { i -> dot(front.x * (i + 1) / 5, 0.92, front.z * (i + 1) / 5) }
                 }
                 if (reason != null) player.spawnParticle(Particle.LARGE_SMOKE, loc, 8, 0.3, 0.7, 0.3, 0.02)
             }

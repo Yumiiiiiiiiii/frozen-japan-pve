@@ -1,5 +1,5 @@
 # 『極寒ニッポン防衛記』料理（鍋）・技術クラフト レシピ定義
-# 鍋調理（cooking-recipes）は投入順不同のマルチセット一致で判定されます。
+# 鍋調理（cooking-recipes）は最大4枠、投入順不同で食材と個数が一致するレシピを判定します。
 # 定義にない組み合わせは「温かい闇鍋」として完成します。
 
 # 餅つき臼では設定された素材を1個消費します。空手開始も許可する場合は true にします。
@@ -87,6 +87,101 @@ cooking-recipes:
       SNOW_VEGETABLE: 2
       FIREWOOD: 1
       SCRAP: 1
+
+  - id: nanakusa_gayu
+    result-item: NANAKUSA_GAYU
+    result-amount: 1
+    required-level: 1
+    exp-reward: 30
+    description: "体温+20・耐寒+7℃・体力回復・短時間の再生能力"
+    ingredients:
+      RICE: 1
+      SNOW_VEGETABLE: 1
+
+  - id: grilled_fish
+    result-item: GRILLED_FISH
+    result-amount: 1
+    required-level: 1
+    exp-reward: 30
+    description: "体温+20・耐寒+5℃・採掘速度上昇60秒"
+    ingredients:
+      RIVER_FISH: 1
+      FIREWOOD: 1
+
+  - id: kinoko_jiru
+    result-item: KINOKO_JIRU
+    result-amount: 1
+    required-level: 1
+    exp-reward: 40
+    description: "体温+25・耐寒+9℃・暗視120秒・仲間の即時解凍"
+    ingredients:
+      WILD_MUSHROOM: 2
+      FIREWOOD: 1
+
+  - id: yama_onigiri
+    result-item: YAMA_ONIGIRI
+    result-amount: 3
+    required-level: 1
+    exp-reward: 45
+    description: "すばやく食べられ、体温+10・耐寒+4℃・体力小回復"
+    ingredients:
+      RICE: 2
+      WILD_MUSHROOM: 1
+
+  - id: ozoni
+    result-item: OZONI
+    result-amount: 1
+    required-level: 2
+    exp-reward: 60
+    description: "体温+35・耐寒+11℃・衝撃吸収・仲間の即時解凍"
+    ingredients:
+      FRESH_MOCHI: 1
+      SNOW_VEGETABLE: 1
+      WILD_MUSHROOM: 1
+
+  - id: kuma_kushi
+    result-item: KUMA_KUSHI
+    result-amount: 2
+    required-level: 1
+    exp-reward: 45
+    description: "体温+15・耐寒+5℃・攻撃力上昇30秒"
+    ingredients:
+      BEAR_MEAT: 1
+      FIREWOOD: 1
+
+  - id: ishikari_nabe
+    result-item: ISHIKARI_NABE
+    result-amount: 1
+    required-level: 2
+    exp-reward: 65
+    description: "体温+45・耐寒+14℃・体力回復・くしゃみ解除・仲間の即時解凍"
+    ingredients:
+      RIVER_FISH: 2
+      SNOW_VEGETABLE: 1
+      FIREWOOD: 1
+
+  - id: kuma_nabe
+    result-item: KUMA_NABE
+    result-amount: 1
+    required-level: 2
+    exp-reward: 70
+    description: "体温+50・耐寒+15℃・体力回復・攻撃力上昇90秒・くしゃみ解除・仲間の即時解凍"
+    ingredients:
+      BEAR_MEAT: 2
+      SNOW_VEGETABLE: 1
+      FIREWOOD: 1
+
+  - id: yosenabe
+    result-item: YOSENABE
+    result-amount: 1
+    required-level: 3
+    exp-reward: 85
+    description: "自分と8ブロック以内の行動可能な仲間に体温+60・耐寒+16℃。仲間の即時解凍にも使える"
+    ingredients:
+      RIVER_FISH: 1
+      WILD_MUSHROOM: 1
+      SNOW_VEGETABLE: 1
+      RICE: 1
 
 tech-recipes:
   - id: hand_warmer

@@ -101,11 +101,12 @@ class ItemCatalog(private val plugin: Plugin, private val skills: SkillServiceIm
         private const val CLOSE = 49
         private const val NEXT = 53
         internal fun <T> paginate(items: List<T>): List<List<T>> = items.chunked(45)
-        internal val pages = paginate(buildList {
+        internal val entries = buildList {
             ItemId.entries.forEach { id ->
                 add(Entry(id.key, id.displayName, id.category) { it.createItem(id) })
             }
             add(Entry("yaminabe", "温かい闇鍋", ItemCategory.FOOD) { it.createYaminabe() })
-        }.sortedBy { it.category.ordinal })
+        }.sortedBy { it.category.ordinal }
+        internal val pages = paginate(entries)
     }
 }
