@@ -100,7 +100,7 @@ class TemperatureServiceImpl(
     internal fun handWarmerSeconds(playerId: UUID) = handWarmers.secondsRemaining(playerId, Bukkit.getCurrentTick())
     internal fun clearHandWarmers() = handWarmers.clear()
 
-    private val warmthBuffs = mutableMapOf<UUID, WarmthBuff>()
+    private val warmthBuffs = mutableMapOf<UUID, FoodWarmth>()
     private val hearthBlessings = mutableMapOf<UUID, WarmthBuff>()
     private val sneezeDebuffs = mutableMapOf<UUID, SneezeDebuff>()
     private val frozenStates = mutableMapOf<UUID, FrozenState>()
@@ -216,7 +216,7 @@ class TemperatureServiceImpl(
             player.inventory.armorContents.map { item -> skillService.identifyItem(item) }
         )
 
-        val buff = warmthBuffs[player.uniqueId]
+        val buff = getWarmthBuff(player.uniqueId)
         val buffBonus = buff?.bonusResistanceC ?: 0.0
         val buffRemainingSeconds = buff?.let { ((it.remainingTicks + 19L) / 20L).toInt() } ?: 0
 
@@ -269,7 +269,11 @@ class TemperatureServiceImpl(
         return bodyTemperatures[playerId] ?: 100.0
     }
 
-    override fun setBodyTemperature(playerId: UUID, value: Double) {
+    override fun setBodyTemperature(playerId: UUID, value: Double) = setBodyTemperature(playerId, value, allowOmamori = true)
+
+    internal fun setDebugBodyTemperature(playerId: UUID, value: Double) = setBodyTemperature(playerId, value, allowOmamori = false)
+
+    private fun setBodyTemperature(playerId: UUID, value: Double, allowOmamori: Boolean) {
         if (isColdExemptPlayer(playerId)) {
             bodyTemperatures[playerId] = 100.0
             lastBodyTempDeltas[playerId] = 0.0
@@ -287,7 +291,7 @@ class TemperatureServiceImpl(
         val player = Bukkit.getPlayer(playerId)
         if (player != null) {
             if (clamped <= 0.0 && !isFrozen(playerId)) {
-                freezePlayer(player)
+                freezePlayer(player, allowOmamori)
             } else if (previous >= 30.0 && clamped < 30.0 && !isFrozen(playerId)) {
                 triggerLowTempWarningToast(player)
             }
@@ -295,15 +299,17 @@ class TemperatureServiceImpl(
     }
 
     override fun addWarmthBuff(playerId: UUID, bonusResistanceC: Double, durationSeconds: Int, sourceItem: ItemId?) {
-        if (durationSeconds <= 0 || bonusResistanceC <= 0.0) return
-        warmthBuffs[playerId] = WarmthBuff(
-            bonusResistanceC = bonusResistanceC,
-            remainingTicks = durationSeconds.toLong() * 20L,
-            sourceItem = sourceItem
-        )
+        warmthBuffs.getOrPut(playerId, ::FoodWarmth)
+            .add(Bukkit.getCurrentTick().toLong(), bonusResistanceC, durationSeconds, sourceItem)
     }
 
-    fun getWarmthBuff(playerId: UUID): WarmthBuff? = warmthBuffs[playerId]
+    fun getWarmthBuff(playerId: UUID): WarmthBuff? {
+        val buffs = warmthBuffs[playerId] ?: return null
+        return buffs.strongest(Bukkit.getCurrentTick().toLong()) ?: run {
+            warmthBuffs.remove(playerId)
+            null
+        }
+    }
 
     fun hasSneezeDebuff(playerId: UUID): Boolean = playerId in sneezeDebuffs
 
@@ -417,10 +423,18 @@ class TemperatureServiceImpl(
     fun getThawProgressPercent(playerId: UUID): Double =
         frozenStates[playerId]?.thawProgress?.coerceIn(0.0, 100.0) ?: 100.0
 
-    override fun freezePlayer(player: Player) {
+    override fun freezePlayer(player: Player) = freezePlayer(player, allowOmamori = false)
+
+    internal fun preventColdDowning(player: Player): Boolean {
+        val allowOmamori = OmamoriProtection.canPreventColdDowning(isFrozen(player.uniqueId), debugTempOverride != null)
+        return trySpendOmamori(player, allowOmamori)
+    }
+
+    private fun freezePlayer(player: Player, allowOmamori: Boolean) {
         if (TemperatureLogic.isColdExemptGameMode(player.gameMode)) return
         if (downedCheckProvider(player.uniqueId)) return
         if (isFrozen(player.uniqueId)) return
+        if (trySpendOmamori(player, allowOmamori)) return
 
         val state = FrozenState()
         frozenStates[player.uniqueId] = state
@@ -437,6 +451,36 @@ class TemperatureServiceImpl(
             ToastPriority.CRITICAL,
             80L
         )
+    }
+
+    private fun trySpendOmamori(player: Player, allowOmamori: Boolean): Boolean {
+        if (!allowOmamori || sessionService.phase != GamePhase.ACTIVE ||
+            player.uniqueId !in sessionService.getParticipants() || downedCheckProvider(player.uniqueId) ||
+            TemperatureLogic.isColdExemptGameMode(player.gameMode) ||
+            player.world != mapStageService.getWorld(sessionService.currentStage)) return false
+        val inventory = player.inventory
+        val contents = inventory.contents.asSequence().map(skillService::identifyItem)
+        val slot = OmamoriProtection.slotToSpend(allowOmamori, contents) ?: return false
+        val charm = inventory.getItem(slot) ?: return false
+        if (charm.amount > 1) {
+            charm.amount -= 1
+            inventory.setItem(slot, charm)
+        } else {
+            inventory.setItem(slot, null)
+        }
+
+        setBodyTemperature(player.uniqueId, OmamoriProtection.RECOVERY_TEMPERATURE)
+        addWarmthBuff(player.uniqueId, OmamoriProtection.RESISTANCE, OmamoriProtection.DURATION_SECONDS, ItemId.OMAMORI)
+        player.freezeTicks = 0
+        val location = player.location
+        player.playSound(location, Sound.ITEM_TOTEM_USE, 0.85f, 1.1f)
+        player.world.spawnParticle(Particle.TOTEM_OF_UNDYING, location.add(0.0, 1.0, 0.0), 28, 0.4, 0.55, 0.4, 0.12)
+        hudService.pushToast(
+            mm.deserialize("<light_purple><bold>${player.name}</bold>はお守りに氷漬けから守られた！</light_purple>"),
+            ToastPriority.EVENT,
+            65L
+        )
+        return true
     }
 
     fun addThawProgress(targetId: UUID, amount: Double, source: ThawSource, helper: Player? = null): Boolean =
@@ -622,13 +666,7 @@ class TemperatureServiceImpl(
                 continue
             }
 
-            // 1. 耐寒バフ・御神火の加護経過
-            warmthBuffs[id]?.let { buff ->
-                buff.remainingTicks -= 10L
-                if (buff.remainingTicks <= 0L) {
-                    warmthBuffs.remove(id)
-                }
-            }
+            // 1. 御神火の加護経過。料理の耐寒は絶対tickで失効する。
             hearthBlessings[id]?.let { buff ->
                 buff.remainingTicks -= 10L
                 if (buff.remainingTicks <= 0L) {
@@ -720,7 +758,7 @@ class TemperatureServiceImpl(
 
             // 氷漬け遷移
             if (updated <= 0.0) {
-                freezePlayer(player)
+                freezePlayer(player, allowOmamori = debugTempOverride == null)
             }
         }
     }
@@ -893,19 +931,19 @@ class TemperatureServiceImpl(
     }
 
     private fun handleRescueInteraction(helper: Player, targetId: UUID, isRightClick: Boolean) {
-        if (helper.uniqueId == targetId) return
+        val id = helper.uniqueId
+        if (id == targetId || helper.isDead || helper.gameMode == GameMode.SPECTATOR || isFrozen(id) || downedCheckProvider(id) ||
+            sessionService.phase != GamePhase.ACTIVE || id !in sessionService.getParticipants()) return
         if (!isFrozen(targetId)) return
 
         if (isRightClick) {
             val held = helper.inventory.itemInMainHand
             val itemId = skillService.identifyItem(held)
             if (ColdItemValues.isHotSoupForInstantThaw(itemId)) {
-                if (held.amount <= 1) {
-                    helper.inventory.setItemInMainHand(null)
-                } else {
-                    held.amount -= 1
+                if (contributeThaw(targetId, 100.0, ThawSource.HOT_FOOD_SHARE, helper)) {
+                    val remainder = held.takeIf { it.amount > 1 }?.clone()?.apply { amount -= 1 }
+                    helper.inventory.setItemInMainHand(remainder)
                 }
-                contributeThaw(targetId, 100.0, ThawSource.HOT_FOOD_SHARE, helper)
                 return
             }
         }
@@ -985,14 +1023,13 @@ class TemperatureServiceImpl(
         handleRescueInteraction(helper, targetId, isRightClick = false)
     }
 
-    @EventHandler
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     fun onConsumeItem(event: PlayerItemConsumeEvent) {
         val player = event.player
         if (!hasSneezeDebuff(player.uniqueId)) return
         val itemId = skillService.identifyItem(event.item)
         if (ColdItemValues.isSneezeCureItem(itemId)) {
-            sneezeDebuffs.remove(player.uniqueId)
-            player.sendMessage(mm.deserialize("<green>温かい飲み物でくしゃみが治った！</green>"))
+            cureSneeze(player)
         }
     }
 
@@ -1041,8 +1078,9 @@ class TemperatureServiceImpl(
         event.isCancelled = true
         val id = player.uniqueId
         if (sessionService.phase != GamePhase.ACTIVE || id !in sessionService.getParticipants() ||
-            player.isDead || player.gameMode == GameMode.SPECTATOR || isFrozen(id) || downedCheckProvider(id) ||
-            player.world != mapStageService.getWorld(sessionService.currentStage)) return
+            player.world != mapStageService.getWorld(sessionService.currentStage) ||
+            !HandWarmerEffects.canActivate(player.isDead, player.gameMode == GameMode.SPECTATOR,
+                isFrozen(id), downedCheckProvider(id))) return
 
         val now = Bukkit.getCurrentTick()
         if (handWarmers.activatedThisTick(id, now) ||

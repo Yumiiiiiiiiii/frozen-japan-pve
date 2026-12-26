@@ -82,10 +82,11 @@ internal object CanvasDialogBuilder {
         }.asHoverEvent()
     }
 
-    fun canvas(screen: UiScreen, overlays: List<Overlay>, tips: Map<String, String>, shader: Boolean, topRows: Int = 0): Component {
+    fun canvas(screen: UiScreen, overlays: List<Overlay>, tips: Map<String, String>, shader: Boolean, topRows: Int = 0,
+               textHover: Set<String> = emptySet()): Component {
         val tiles = screen.buttons.filter { it.panel != null }
         val hits = screen.buttons.associateWith { b ->
-            val hover = if (shader && b.panel != null) preview(b, tiles.indexOf(b), topRows)
+            val hover = if (shader && b.panel != null && b.id !in textHover) preview(b, tiles.indexOf(b), topRows)
                 else HoverEvent.showText(Component.text(tips[b.id] ?: b.label))
             glyph(b.glyph, "hitbox")
                 .clickEvent(ClickEvent.runCommand("/winter ui click ${screen.id} ${b.id}"))
@@ -136,14 +137,15 @@ internal object CanvasDialogBuilder {
     }
 
     fun build(screen: UiScreen, overlays: List<Overlay>, tips: Map<String, String>, shader: Boolean,
-              title: String, guiHeight: Int = 480, keepOpen: Boolean = false): Dialog {
+              title: String, guiHeight: Int = 480, keepOpen: Boolean = false,
+              textHover: Set<String> = emptySet()): Dialog {
         val close = ActionButton.builder(Component.text("閉じる")).width(100)
         if (keepOpen) {
             close.action(DialogAction.customClick({ _, audience ->
                 (audience as? Player)?.closeDialog()
             }, DialogLayout.freshOptions()))
         }
-        val body = canvas(screen, overlays, tips, shader, topRows(screen.rows.size, guiHeight))
+        val body = canvas(screen, overlays, tips, shader, topRows(screen.rows.size, guiHeight), textHover)
         return Dialog.create { builder ->
             builder.empty().base(
                 DialogBase.builder(Component.text(title)).canCloseWithEscape(true).pause(false)

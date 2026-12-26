@@ -272,14 +272,14 @@ object AllySummonLogic {
         entityY + entityHeight.coerceAtLeast(0.5) * AllySummonBalance.SNOWMAN_TORSO_AIM_HEIGHT_RATIO
 
     /**
-     * 射程内で最も大囲炉裏に近い起きている敵（BANDIT / ONI_MINION / SNOW_ONI）を選択する。
+     * 射程内で最も大囲炉裏に近い起きている防衛対象の敵を選択する。
      */
     fun selectSnowmanTarget(
         candidates: List<SnowmanTargetCandidate>,
         range: Double = AllySummonBalance.SNOWMAN_RANGE
     ): SnowmanTargetCandidate? = candidates
         .filter { c ->
-            !c.isSleepingInKotatsu &&
+            c.type != EnemyType.WINTER_BEAR && !c.isSleepingInKotatsu &&
                 c.distanceToTurret.isFinite() &&
                 c.distanceSqToHearth.isFinite() &&
                 c.distanceToTurret <= range

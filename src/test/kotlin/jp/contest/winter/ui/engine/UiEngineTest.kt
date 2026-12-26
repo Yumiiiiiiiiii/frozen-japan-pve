@@ -86,13 +86,18 @@ class UiEngineTest {
     @Test fun actualCanvasHasNoWrapAndEachButtonHasOneMatchingRectangle() {
         val variants = screens.values.flatMap { screen ->
             when (screen.id) {
-                "craft", "ally" -> screen.buttons.filter { it.hover != null }.map { screen.withSelection(it.id) to it.label }
+                "craft", "ally", "recipes", "recipes2" -> screen.buttons.filter { it.hover != null }.map { screen.withSelection(it.id) to it.label }
                 "lobby" -> TimePreset.entries.map { screen.withSelection(it.name.lowercase()) to it.displayName }
                 else -> listOf(screen to "")
             }
         }
         for ((screen, label) in variants) {
             val fields = when (screen.id) {
+                "recipes", "recipes2" -> listOf(
+                    screen.field("dish", "$label ×1"), screen.field("level", "料理 Lv.2/3 未解放"),
+                    screen.field("material3", "米"), screen.field("count3", "✓1/1"),
+                    screen.field("action", "鍋に入れる")
+                )
                 "craft", "ally" -> buildList {
                     add(screen.field("stock", "24/18"))
                     val materials = listOf("薪" to "0/2", "スクラップ" to "✓3/3", "つきたて餅" to "✓15/2")
@@ -151,6 +156,7 @@ class UiEngineTest {
                             c == 't' -> 4
                             c == '✓' -> 4
                             c == '℃' -> 11
+                            c == '×' -> 6
                             c.code > 127 -> 9
                             else -> 6
                         }
@@ -220,6 +226,8 @@ class UiEngineTest {
 
     @Test fun selectionsChangeOnlyTheTileAndItsDetailPanel() {
         val choices = mapOf(
+            "recipes" to screens.getValue("recipes").buttons.filter { it.hover != null }.map { it.id },
+            "recipes2" to screens.getValue("recipes2").buttons.filter { it.hover != null }.map { it.id },
             "ally" to screens.getValue("ally").buttons.filter { it.hover != null }.map { it.id },
             "craft" to screens.getValue("craft").buttons.filter { it.hover != null }.map { it.id },
             "lobby" to TimePreset.entries.map { it.name.lowercase() }
@@ -248,7 +256,7 @@ class UiEngineTest {
 
     @Test fun generatedLayout() {
         assertEquals(setOf("base", "craft", "cold", "ally", "custom", "lobby", "gallery", "frozen_sos",
-            "negotiate", "vehicle_cargo", "result", "defeat"), screens.keys)
+            "negotiate", "vehicle_cargo", "result", "defeat", "recipes", "recipes2"), screens.keys)
         for (screen in screens.values) {
             assertEquals(if (screen.slots.isEmpty()) 16 else 21, screen.rows.size)
             assertTrue(screen.rows.all { it.size * TILE_WIDTH == CANVAS_WIDTH })

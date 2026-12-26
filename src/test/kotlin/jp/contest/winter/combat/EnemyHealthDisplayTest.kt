@@ -5,6 +5,7 @@ import jp.contest.winter.api.EnemyType
 import jp.contest.winter.api.HealthText
 import jp.contest.winter.ui.hud.BossPlate
 import net.kyori.adventure.bossbar.BossBar
+import net.kyori.adventure.text.minimessage.MiniMessage
 import net.kyori.adventure.text.serializer.plain.PlainTextComponentSerializer
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -33,6 +34,22 @@ class EnemyHealthDisplayTest {
     fun `large numbers are grouped`() {
         assertEquals("8,450 / 10,000 HP", BossPlate.healthLabel(BossHud(8449.5, 10000.0)))
         assertTrue(EnemyNameplates.formatMiniMessage(EnemyType.SNOW_ONI, 8450.0, 10000.0).contains("8,450 / 10,000"))
+    }
+
+    @Test
+    fun `winter bear shows its name above a five cell gauge and rounded health`() {
+        val type = EnemyType.WINTER_BEAR
+        assertEquals("冬熊", EnemyNameplates.name(type))
+        val text = MiniMessage.miniMessage().deserialize(EnemyNameplates.formatMiniMessage(type, 34.5, 70.0))
+        val plain = PlainTextComponentSerializer.plainText().serialize(text)
+        assertEquals("冬熊\n■■■■■ 35/70", plain)
+        assertEquals(plain.lines().size, EnemyNameplates.style(type).lines)
+    }
+
+    @Test
+    fun `winter bear nameplate clears the ears during stand up and roar`() {
+        val height = requireNotNull(EnemyNameplates.modelHeight("winter_bear"))
+        assertEquals(3.6, height)
     }
 
     @Test

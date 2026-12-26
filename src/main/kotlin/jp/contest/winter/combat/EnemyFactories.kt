@@ -12,6 +12,7 @@ import org.bukkit.attribute.Attribute
 import org.bukkit.entity.AbstractSkeleton
 import org.bukkit.entity.LivingEntity
 import org.bukkit.entity.Phantom
+import org.bukkit.entity.PolarBear
 import org.bukkit.entity.Stray
 import org.bukkit.entity.Vindicator
 import org.bukkit.entity.Zombie
@@ -30,6 +31,7 @@ fun applyVanillaFallbackEquipment(mob: LivingEntity, type: EnemyType) {
     val eq = mob.equipment ?: return
     eq.clear()
     when (type) {
+        EnemyType.WINTER_BEAR -> Unit
         EnemyType.BANDIT -> eq.apply {
             setItemInMainHand(ItemStack.of(Material.IRON_AXE))
             setHelmet(dyedArmor(Material.LEATHER_HELMET, 0x2C3E50))
@@ -66,6 +68,25 @@ fun applyVanillaFallbackEquipment(mob: LivingEntity, type: EnemyType) {
             helmetDropChance = 0f
             chestplateDropChance = 0f
             bootsDropChance = 0f
+        }
+    }
+}
+
+internal class WinterBearEnemyFactory(
+    private val stats: () -> EnemyStats
+) : EnemyFactory {
+    override fun spawn(location: Location, sessionId: String, difficultyScale: Double): LivingEntity {
+        return requireNotNull(location.world).spawn(location, PolarBear::class.java) { mob ->
+            mob.persistentDataContainer.set(PdcKeys.SESSION_ID, PersistentDataType.STRING, sessionId)
+            mob.persistentDataContainer.set(PdcKeys.ENEMY_TYPE, PersistentDataType.STRING, EnemyType.WINTER_BEAR.name)
+            mob.setAdult()
+            mob.removeWhenFarAway = false
+            mob.isPersistent = false
+            mob.canPickupItems = false
+            mob.isSilent = true
+            stats().applyTo(mob, difficultyScale)
+            mob.getAttribute(Attribute.FOLLOW_RANGE)?.baseValue = 16.0
+            mob.getAttribute(Attribute.STEP_HEIGHT)?.baseValue = 1.0
         }
     }
 }

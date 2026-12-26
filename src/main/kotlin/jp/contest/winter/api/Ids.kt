@@ -57,7 +57,7 @@ enum class SkillId(val displayName: String) {
 }
 
 /**
- * 敵種別（MVP: 野盗・雪鬼・雪鬼の子分。熊は廃止）。
+ * 敵種別。冬熊は山側の縄張りだけを守り、襲撃には参加しない。
  */
 enum class EnemyType(
     val displayName: String,
@@ -65,7 +65,8 @@ enum class EnemyType(
 ) {
     BANDIT("野盗", isBoss = false),
     SNOW_ONI("雪鬼", isBoss = true),
-    ONI_MINION("雪鬼の子分", isBoss = false)
+    ONI_MINION("雪鬼の子分", isBoss = false),
+    WINTER_BEAR("冬熊", isBoss = false)
 }
 
 /**
@@ -118,6 +119,22 @@ enum class ItemId(
     WINTER_COAT_T2_HEAD("winter_coat_t2_head", "厚手防寒フード T2", Material.LEATHER_HELMET, ItemCategory.ARMOR),
     WINTER_COAT_T2_LEGS("winter_coat_t2_legs", "厚手防寒ズボン T2", Material.LEATHER_LEGGINGS, ItemCategory.ARMOR),
     WINTER_COAT_T2_FEET("winter_coat_t2_feet", "厚手防寒ブーツ T2", Material.LEATHER_BOOTS, ItemCategory.ARMOR),
+    RIVER_FISH("river_fish", "川魚", Material.COD, ItemCategory.MATERIAL),
+    RICE("rice", "米", Material.WHEAT_SEEDS, ItemCategory.MATERIAL),
+    WILD_MUSHROOM("wild_mushroom", "山きのこ", Material.BROWN_MUSHROOM, ItemCategory.MATERIAL),
+    BEAR_MEAT("bear_meat", "熊肉", Material.BEEF, ItemCategory.MATERIAL),
+    OLD_COIN("old_coin", "古銭", Material.GOLD_NUGGET, ItemCategory.MATERIAL),
+    NANAKUSA_GAYU("nanakusa_gayu", "七草粥", Material.MUSHROOM_STEW, ItemCategory.FOOD),
+    GRILLED_FISH("grilled_fish", "川魚の塩焼き", Material.COOKED_COD, ItemCategory.FOOD),
+    KINOKO_JIRU("kinoko_jiru", "きのこ汁", Material.MUSHROOM_STEW, ItemCategory.FOOD),
+    YAMA_ONIGIRI("yama_onigiri", "山の幸おにぎり", Material.COOKIE, ItemCategory.FOOD),
+    OZONI("ozoni", "お雑煮", Material.RABBIT_STEW, ItemCategory.FOOD),
+    ISHIKARI_NABE("ishikari_nabe", "石狩鍋", Material.BEETROOT_SOUP, ItemCategory.FOOD),
+    KUMA_KUSHI("kuma_kushi", "熊肉の串焼き", Material.COOKED_BEEF, ItemCategory.FOOD),
+    KUMA_NABE("kuma_nabe", "熊鍋", Material.BEETROOT_SOUP, ItemCategory.FOOD),
+    YOSENABE("yosenabe", "寄せ鍋", Material.BEETROOT_SOUP, ItemCategory.FOOD),
+    OMAMORI("omamori", "お守り", Material.PAPER, ItemCategory.TOOL),
+    FUKUBUKURO("fukubukuro", "福袋", Material.BRICK, ItemCategory.TOOL),
     BINCHOTAN("binchotan", "備長炭", Material.CHARCOAL, ItemCategory.MATERIAL),
     YUNOHANA("yunohana", "湯の花", Material.AMETHYST_SHARD, ItemCategory.MATERIAL),
     HAND_WARMER("hand_warmer", "携帯カイロ", Material.PAPER, ItemCategory.TOOL);

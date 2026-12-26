@@ -93,6 +93,7 @@ class PlayerDownedService(
     private var tickTask: BukkitTask? = null
 
     internal var stats: SessionStatsTracker? = null
+    internal var preventColdDowning: (Player) -> Boolean = { false }
     var onBeforeEnterDowned: ((Player) -> Unit)? = null
     var onEmergencyTimePenalty: ((Int) -> Unit)? = null
 
@@ -577,6 +578,7 @@ class PlayerDownedService(
             }
             DamageInterceptDecision.ENTER_DOWNED -> {
                 event.isCancelled = true
+                if (event.cause == EntityDamageEvent.DamageCause.FREEZE && preventColdDowning(player)) return
                 if (event.cause == EntityDamageEvent.DamageCause.VOID) {
                     val targetWorld = mapStageService.getWorld(sessionService.currentStage) ?: player.world
                     player.teleport(baseDefenseService.hearthRegion.safeRespawnPoint().toLocation(targetWorld))

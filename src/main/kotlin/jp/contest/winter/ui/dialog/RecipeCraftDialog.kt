@@ -17,6 +17,7 @@ import jp.contest.winter.skill.CraftingLogic
 import jp.contest.winter.skill.SkillServiceImpl
 import net.kyori.adventure.text.minimessage.MiniMessage
 import org.bukkit.Bukkit
+import org.bukkit.GameMode
 import org.bukkit.entity.Player
 
 /**
@@ -36,7 +37,11 @@ object RecipeCraftDialog {
         val cookProg = skill.getSkillProgress(player.uniqueId, SkillId.COOKING)
         val techProg = skill.getSkillProgress(player.uniqueId, SkillId.TECH)
         val counts = skill.buildInventoryItemCounts(player)
-        val openedSession = session.sessionId
+        val cookingCounts = skill.buildInventoryItemCounts(player, SkillId.COOKING)
+        val sessionId = session.sessionId
+        fun canCraft(p: Player): Boolean = p.isOnline && !p.isDead && p.gameMode != GameMode.SPECTATOR &&
+            p.hasPermission("winter.ui") && p.uniqueId == player.uniqueId && session.sessionId == sessionId &&
+            p.uniqueId in session.getParticipants()
 
         val bodies = mutableListOf<DialogBody>()
         bodies.add(CanvasDialogBuilder.banner("冬囲い工房　・　レシピ図鑑",
@@ -80,7 +85,7 @@ object RecipeCraftDialog {
                     .build()
             )
             if (r.resultItem.category == ItemCategory.AMMO) {
-                val status = CraftingLogic.checkCraft(cookProg.level, counts, r)
+                val status = CraftingLogic.checkCraft(cookProg.level, cookingCounts, r)
                 val btnColor = if (status == CraftCheckResult.OK) "<green>" else "<gray>"
                 val closeColor = if (status == CraftCheckResult.OK) "</green>" else "</gray>"
                 actionButtons.add(
@@ -99,6 +104,7 @@ object RecipeCraftDialog {
                                         p.sendMessage(mm.deserialize("<aqua>氷漬け中のためクラフトできません。</aqua>"))
                                         return@customClick
                                     }
+                                    if (!canCraft(p)) return@customClick
                                     val outcome = skill.craftCookingRecipe(p, r.id)
                                     val tag = if (outcome.success) "<green>[作成成功]</green>" else "<red>[作成不可]</red>"
                                     p.sendMessage(mm.deserialize("$tag ${outcome.message}"))
@@ -160,10 +166,7 @@ object RecipeCraftDialog {
                                     p.sendMessage(mm.deserialize("<aqua>氷漬け中のためクラフトできません。</aqua>"))
                                     return@customClick
                                 }
-                                if (session.sessionId != openedSession || p.uniqueId !in session.getParticipants() ||
-                                    !p.hasPermission("winter.ui") || p.isDead || p.gameMode == org.bukkit.GameMode.SPECTATOR) {
-                                    return@customClick
-                                }
+                                if (!canCraft(p)) return@customClick
                                 val outcome = skill.craftTechRecipe(p, r.id)
                                 val tag = if (outcome.success) "<green>[クラフト成功]</green>" else "<red>[作成不可]</red>"
                                 p.sendMessage(mm.deserialize("$tag ${outcome.message}"))

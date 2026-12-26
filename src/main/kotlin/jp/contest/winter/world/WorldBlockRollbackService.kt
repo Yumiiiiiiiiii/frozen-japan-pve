@@ -234,6 +234,9 @@ internal class HarvestableBlockService(private val rules: List<HarvestableBlockR
 }
 
 internal object WorldBlockRules {
+    fun dropsMountainMushroom(zone: ZoneId?, material: Material, roll: Double): Boolean =
+        zone == ZoneId.MOUNTAIN && HarvestableBlockRule.isLog(material) && roll < 0.25
+
     // 他のエリアと重なっていても拠点の原木保護を優先する。
     fun protectedLog(town: BoundingBox3i?, pos: BlockPos, material: Material) =
         town?.contains(pos.x, pos.y, pos.z) == true && HarvestableBlockRule.isLog(material)

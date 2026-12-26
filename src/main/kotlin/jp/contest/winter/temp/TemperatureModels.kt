@@ -6,6 +6,7 @@ import jp.contest.winter.api.PresetsConfig
 import jp.contest.winter.api.SeasonStage
 import jp.contest.winter.api.ZoneId
 import jp.contest.winter.skill.ArmorSlotKind
+import jp.contest.winter.skill.FoodEffects
 import jp.contest.winter.skill.WinterCoatLogic
 import org.bukkit.GameMode
 
@@ -36,6 +37,25 @@ data class WarmthBuff(
     val sourceItem: ItemId?
 )
 
+internal class FoodWarmth {
+    private data class Entry(val resistance: Double, val until: Long, val source: ItemId?)
+    private val entries = mutableListOf<Entry>()
+
+    fun add(now: Long, resistance: Double, seconds: Int, source: ItemId?) {
+        if (!resistance.isFinite() || resistance <= 0.0 || seconds <= 0) return
+        val until = now + seconds * 20L
+        entries.removeAll { it.until <= now }
+        if (entries.any { it.resistance >= resistance && it.until >= until }) return
+        entries.removeAll { it.resistance <= resistance && it.until <= until }
+        entries.add(Entry(resistance, until, source))
+    }
+
+    fun strongest(now: Long): WarmthBuff? {
+        entries.removeAll { it.until <= now }
+        return entries.maxByOrNull { it.resistance }?.let { WarmthBuff(it.resistance, it.until - now, it.source) }
+    }
+}
+
 /**
  * 町内会レスキュー復帰後に付与される「くしゃみデバフ」。
  */
@@ -55,7 +75,7 @@ data class FrozenState(
 )
 
 /**
- * skill/ パッケージの実装状況に依存せず参照できる ItemId ごとの防寒・解凍定義表。
+ * ItemId ごとの防寒・解凍定義表。
  */
 object ColdItemValues {
     /**
@@ -97,7 +117,7 @@ object ColdItemValues {
         ItemId.TONJIRU -> 4.0
         ItemId.ODEN -> 4.0
         ItemId.SUPREME_NABE -> 6.0
-        else -> 0.0
+        else -> FoodEffects[itemId]?.offhandResistance?.toDouble() ?: 0.0
     }
 
     fun isHotSoupForInstantThaw(itemId: ItemId?): Boolean = when (itemId) {
@@ -105,7 +125,7 @@ object ColdItemValues {
         ItemId.ODEN,
         ItemId.SUPREME_NABE,
         ItemId.AMAZAKE -> true
-        else -> false
+        else -> FoodEffects[itemId]?.thawsAlly == true
     }
 
     fun isSneezeCureItem(itemId: ItemId?): Boolean = when (itemId) {
@@ -114,7 +134,7 @@ object ColdItemValues {
         ItemId.ODEN,
         ItemId.SUPREME_NABE,
         ItemId.ROASTED_SWEET_POTATO -> true
-        else -> false
+        else -> FoodEffects[itemId]?.curesSneeze == true
     }
 }
 

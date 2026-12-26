@@ -87,6 +87,7 @@ class MochiUsuView(val anchor: AnchorPoint) {
             display.viewRange = 0.3f
             display.lineWidth = 280
             display.isShadowed = true
+            display.brightness = Display.Brightness(15, 15)
             display.transformation = Transformation(
                 Vector3f(), Quaternionf(), Vector3f(1.25f), Quaternionf()
             )

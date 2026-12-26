@@ -167,6 +167,7 @@ enemy-spawns:
   safe-radius: 16.0
   bandit_spawn: []
   oni_spawn: []
+  bear_spawn: []  # 裏山のみ。空なら自然出現なし
 
 # 敵が行軍時に経由する4ワールド共通の地表座標
 enemy-waypoints: []

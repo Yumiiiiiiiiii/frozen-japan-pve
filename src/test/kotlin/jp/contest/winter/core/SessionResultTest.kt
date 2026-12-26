@@ -77,6 +77,7 @@ class SessionResultTest {
         tracker.enemyDefeated("older", EnemyType.BANDIT)
         tracker.enemyDefeated("first", EnemyType.ONI_MINION)
         tracker.enemyDefeated("first", EnemyType.SNOW_ONI)
+        tracker.enemyDefeated("first", EnemyType.WINTER_BEAR, second)
         tracker.mochiCritical("first", first, cancelled = true)
         tracker.damageBoss("first", first, 12.0)
         tracker.rescue(second, first)
@@ -91,6 +92,8 @@ class SessionResultTest {
         val result = requireNotNull(tracker.finish(GamePhase.CLEAR, 90.0, 120.0))
         assertEquals(entry, result.presetEntry)
         assertEquals(109L, result.elapsedSeconds)
+        assertEquals(1, result.bears)
+        assertEquals(1, result.players.single { it.id == second }.bearKills)
         assertEquals(0.75, result.hearthRatio)
         assertEquals(listOf(1, 1, 1), listOf(result.bandits, result.oniMinions, result.snowOni))
         assertEquals(listOf(1, 1, 1, 1, 1, 1, 7), listOf(

@@ -6,6 +6,7 @@ import jp.contest.winter.api.SkillId
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
 import org.junit.jupiter.api.Assertions.assertNull
+import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class SkillAndRecipeLogicTest {
@@ -105,6 +106,16 @@ class SkillAndRecipeLogicTest {
         assertEquals(40, updated.currentExp)
         assertEquals(300, updated.nextLevelExp)
         assertEquals(2, gained)
+    }
+
+    @Test
+    fun `large configured experience cannot wrap the current experience below zero`() {
+        val initial = SkillExpLogic.defaultProgress(SkillId.COOKING).copy(currentExp = 99)
+        val (updated, gained) = SkillExpLogic.addExp(initial, Int.MAX_VALUE)
+        assertTrue(gained > 0)
+        assertTrue(updated.currentExp in 0 until updated.nextLevelExp)
+        val passed = (updated.level - 1L) * updated.level * 50
+        assertEquals(Int.MAX_VALUE.toLong() + 99, passed + updated.currentExp)
     }
 
     @Test

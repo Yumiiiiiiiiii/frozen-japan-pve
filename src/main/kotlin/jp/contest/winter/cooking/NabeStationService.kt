@@ -4,27 +4,39 @@ import jp.contest.winter.core.SessionStatsTracker
 
 import jp.contest.winter.api.BaseDefenseService
 import jp.contest.winter.api.GameConfig
+import jp.contest.winter.api.GamePhase
+import jp.contest.winter.api.ItemId
+import jp.contest.winter.api.TemperatureService
 import jp.contest.winter.api.MapStageService
 import jp.contest.winter.api.PdcKeys
+import jp.contest.winter.api.RecipeEntry
 import jp.contest.winter.api.SessionService
 import jp.contest.winter.api.SkillId
 import jp.contest.winter.api.StationType
 import jp.contest.winter.api.WinterService
 import jp.contest.winter.skill.SkillServiceImpl
+import jp.contest.winter.core.SessionDrops
+import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.minimessage.MiniMessage
 import org.bukkit.Bukkit
+import org.bukkit.GameMode
 import org.bukkit.Particle
 import org.bukkit.Sound
 import org.bukkit.World
 import org.bukkit.entity.Interaction
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
+import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
 import org.bukkit.event.player.PlayerInteractEntityEvent
+import org.bukkit.event.world.WorldLoadEvent
+import org.bukkit.event.world.WorldUnloadEvent
 import org.bukkit.inventory.EquipmentSlot
+import org.bukkit.inventory.ItemStack
 import org.bukkit.persistence.PersistentDataType
 import org.bukkit.plugin.java.JavaPlugin
 import org.bukkit.scheduler.BukkitTask
+import java.util.UUID
 
 /**
  * 体験型大鍋調理システム（共有5tickスケジューラ＋4ワールド切替状態保持）。
@@ -37,7 +49,10 @@ class NabeStationService(
     private val baseDefenseService: BaseDefenseService,
     private val skillService: SkillServiceImpl,
     private val chunkTickets: jp.contest.winter.world.ChunkTicketRegistry,
-    private val mochiUsuStation: MochiUsuStation
+    private val mochiUsuStation: MochiUsuStation,
+    private val temperature: TemperatureService,
+    private val isDowned: (UUID) -> Boolean,
+    private val openRecipes: (Player, UUID) -> Unit
 ) : WinterService, Listener {
 
     private val config: GameConfig get() = configProvider()
@@ -46,6 +61,7 @@ class NabeStationService(
     internal var stats: SessionStatsTracker? = null
     private val states = linkedMapOf<String, NabeState>()
     private val views = linkedMapOf<String, NabeStationView>()
+    private var spawnedWorld: UUID? = null
 
     private var tickTask: BukkitTask? = null
     private var tickCounter: Long = 0L
@@ -74,8 +90,10 @@ class NabeStationService(
         try {
             for ((id, view) in views) {
                 chunkTickets.hold("nabe:$id", view.anchor.toLocation(world), 0.0)
-                view.spawn(world, sessionId, states.getValue(id))
+                val state = states.getValue(id)
+                view.spawn(world, sessionId, state, prediction(state))
             }
+            spawnedWorld = world.uid
         } catch (e: Exception) {
             despawnAll()
             throw e
@@ -104,10 +122,23 @@ class NabeStationService(
     }
 
     fun despawnAll() {
+        spawnedWorld = null
         views.forEach { (id, view) ->
             view.despawn()
             chunkTickets.release("nabe:$id")
         }
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onWorldUnload(event: WorldUnloadEvent) {
+        if (spawnedWorld == event.world.uid) despawnAll()
+    }
+
+    @EventHandler
+    fun onWorldLoad(event: WorldLoadEvent) {
+        val game = sessionProvider()
+        if (spawnedWorld == null && game.phase == GamePhase.ACTIVE &&
+            mapStageService.getWorld(game.currentStage) == event.world) spawnAll(event.world, game.sessionId)
     }
 
     fun resetAll() {
@@ -145,16 +176,21 @@ class NabeStationService(
     fun getState(stationId: String): NabeState? = states[stationId]
 
     /**
-     * オンライン参加者（未開始時は全オンラインプレイヤー）の中で最大の料理スキルLvを返す。
+     * チームの最大料理Lvを返す。切断中の参加者も同じ試合のチームに含める。
      */
-    private fun resolveTeamMaxCookingLevel(): Int {
+    internal fun resolveTeamMaxCookingLevel(): Int {
         val participants = sessionProvider().getParticipants()
         val ids = if (participants.isNotEmpty()) {
-            participants.filter { Bukkit.getPlayer(it) != null }
+            participants
         } else {
             Bukkit.getOnlinePlayers().map { it.uniqueId }
         }
         return ids.maxOfOrNull { skillService.getSkillLevel(it, SkillId.COOKING) } ?: 1
+    }
+
+    private fun prediction(state: NabeState, level: Int = resolveTeamMaxCookingLevel()): String {
+        if (state.completed || state.ingredients.isEmpty()) return ""
+        return NabeRecipeLogic.prediction(state.ingredients, skillService.getExtendedRecipes(SkillId.COOKING), level)
     }
 
     private fun startTickScheduler() {
@@ -175,7 +211,10 @@ class NabeStationService(
     private fun tickLoop() {
         tickCounter++
         mochiUsuStation.tick(NabeLayout.TICK_INTERVAL)
-        val activeWorld = mapStageService.getWorld(sessionProvider().currentStage) ?: return
+        val game = sessionProvider()
+        if (game.phase != GamePhase.ACTIVE) return
+        val activeWorld = mapStageService.getWorld(game.currentStage) ?: return
+        if (spawnedWorld != activeWorld.uid) return
         val maxHp = baseDefenseService.hearthMaxHp
         val hpRatio = if (maxHp > 0.0) (baseDefenseService.hearthHp / maxHp).coerceIn(0.0, 1.0) else 0.0
 
@@ -211,11 +250,11 @@ class NabeStationService(
             }
 
             view.animateFloatingItems(tickCounter)
-            view.updateStatusIfDirty(state)
+            view.updateStatusIfDirty(state, prediction(state, teamCookLv))
         }
     }
 
-    @EventHandler
+    @EventHandler(ignoreCancelled = true)
     fun onNabeInteract(event: PlayerInteractEntityEvent) {
         if (event.hand != EquipmentSlot.HAND) return
         val entity = event.rightClicked as? Interaction ?: return
@@ -228,7 +267,23 @@ class NabeStationService(
         val view = views[stationId] ?: return
         val player = event.player
         val world = entity.world
-        val sessionId = sessionProvider().sessionId
+        val game = sessionProvider()
+        if (!ownsPot(view, entity, player, game)) return
+        val sessionId = game.sessionId
+
+        val held = player.inventory.itemInMainHand
+        if (NabeRecipeLogic.opensBook(state, player.isSneaking, held.type.isAir)) {
+            openRecipes(player, entity.uniqueId)
+            return
+        }
+
+        NabeRecipeLogic.accessIssue(
+            player.location.distanceSquared(entity.location), game.phase == GamePhase.ACTIVE,
+            player.uniqueId in game.getParticipants(), incapacitated(player)
+        )?.let {
+            player.sendActionBar(Component.text(it.message))
+            return
+        }
 
         // 1. 完成済みなら料理を回収
         if (state.completed) {
@@ -246,40 +301,126 @@ class NabeStationService(
                 player.sendActionBar(
                     mm.deserialize("<gold><bold>混ぜ成功！</bold></gold> <yellow>品質ランク ${state.qualityTier}（進行UP）</yellow>")
                 )
-                view.updateStatusIfDirty(state)
+                view.updateStatusIfDirty(state, prediction(state))
             }
             return
         }
 
         // 3. 食材投入
-        val held = player.inventory.itemInMainHand
         val ingredientId = skillService.resolveNabeIngredient(held)
         if (ingredientId == null) {
-            player.sendActionBar(mm.deserialize("<gray>雪中野菜・薪・スクラップ・つきたて餅を持って右クリックで投入</gray>"))
+            player.sendActionBar(mm.deserialize("<gray>食材や薪などの材料を持って大鍋を右クリックで投入</gray>"))
             return
         }
 
-        if (!state.addIngredient(ingredientId)) {
+        val slot = player.inventory.heldItemSlot
+        if (!putIngredients(player, state, view, entity, mapOf(ingredientId to 1), slot..slot)) {
             player.sendActionBar(mm.deserialize("<yellow>鍋はいっぱいです（最大4枠）</yellow>"))
-            return
         }
-        stats?.assistCooking(player.uniqueId)
+    }
 
-        if (held.amount <= 1) {
-            player.inventory.setItemInMainHand(null)
-        } else {
-            held.amount -= 1
+    private data class TransferTarget(val state: NabeState, val view: NabeStationView, val entity: Interaction)
+
+    private val reopenPot = NabeTransferIssue(NabeTransferIssue.Reason.POT, "大鍋を開き直してください")
+
+    // 開いたときの Interaction に限定し、暗転や再配置をまたいだ操作を受け付けない。
+    private fun transferTarget(player: Player, pot: UUID): TransferTarget? {
+        val game = sessionProvider()
+        val entity = Bukkit.getEntity(pot) as? Interaction ?: return null
+        val pdc = entity.persistentDataContainer
+        val id = pdc.get(PdcKeys.STATION_ID, PersistentDataType.STRING) ?: return null
+        val state = states[id] ?: return null
+        val view = views[id] ?: return null
+        if (!ownsPot(view, entity, player, game)) return null
+        return TransferTarget(state, view, entity)
+    }
+
+    internal fun transferIssue(
+        player: Player, pot: UUID, recipe: RecipeEntry, counts: Map<ItemId, Int>, level: Int
+    ): NabeTransferIssue? {
+        val target = transferTarget(player, pot) ?: return reopenPot
+        return transferIssue(player, target, recipe, counts, level)
+    }
+
+    private fun transferIssue(
+        player: Player, target: TransferTarget, recipe: RecipeEntry, counts: Map<ItemId, Int>, level: Int
+    ): NabeTransferIssue? {
+        val game = sessionProvider()
+        return NabeRecipeLogic.transferIssue(
+            target.state, recipe, counts, level,
+            player.location.distanceSquared(target.entity.location), game.phase == GamePhase.ACTIVE,
+            player.uniqueId in game.getParticipants(), incapacitated(player)
+        ) { items -> skillService.matchCookingRecipe(items, level)?.entry }
+    }
+
+    internal fun transferRecipe(player: Player, pot: UUID, recipeId: String): String? {
+        val target = transferTarget(player, pot) ?: return reopenPot.message
+        val recipe = skillService.getRecipes(SkillId.COOKING).singleOrNull { it.id.equals(recipeId, true) }
+            ?: return "このレシピは利用できません"
+        val level = resolveTeamMaxCookingLevel()
+        val counts = skillService.buildInventoryItemCounts(player, SkillId.COOKING)
+        transferIssue(player, target, recipe, counts, level)?.let { return it.message }
+        return if (putIngredients(player, target.state, target.view, target.entity, recipe.ingredients, 0 until player.inventory.size))
+            null else "大鍋または所持素材を確認してください"
+    }
+
+    private fun incapacitated(player: Player) =
+        !player.isOnline || player.isDead || player.gameMode == GameMode.SPECTATOR || player.gameMode == GameMode.CREATIVE ||
+            temperature.isFrozen(player.uniqueId) || isDowned(player.uniqueId)
+
+    private fun ownsPot(view: NabeStationView, entity: Interaction, player: Player, game: SessionService) =
+        entity.isValid && view.ownsInteraction(entity.uniqueId) &&
+            entity.persistentDataContainer.get(PdcKeys.SESSION_ID, PersistentDataType.STRING) == game.sessionId &&
+            player.world == entity.world && entity.world == mapStageService.getWorld(game.currentStage)
+
+    private fun putIngredients(
+        player: Player, state: NabeState, view: NabeStationView, entity: Interaction,
+        cost: Map<ItemId, Int>, slots: IntRange
+    ): Boolean {
+        val inv = player.inventory
+        val remaining = cost.toMutableMap()
+        val before = mutableMapOf<Int, ItemStack>()
+        val after = mutableMapOf<Int, ItemStack?>()
+        val items = mutableListOf<ItemId>()
+        for (slot in slots) {
+            val stack = inv.getItem(slot) ?: continue
+            val id = skillService.resolveNabeIngredient(stack) ?: continue
+            val need = remaining[id] ?: continue
+            val take = minOf(stack.amount, need)
+            before[slot] = stack.clone()
+            after[slot] = if (take == stack.amount) null else stack.clone().apply { amount -= take }
+            repeat(take) { items.add(id) }
+            if (take == need) remaining.remove(id) else remaining[id] = need - take
+            if (remaining.isEmpty()) break
         }
+        if (remaining.isNotEmpty() || state.completed || state.ingredients.size + items.size > NabeState.MAX_SLOTS)
+            return false
 
+        // 全枠を確定してから消費し、投入できなければ代用品や品質も含め元のスロットへ戻す。
+        var added = false
+        try {
+            after.forEach { (slot, stack) -> inv.setItem(slot, stack) }
+            added = state.addIngredients(items)
+        } finally {
+            if (!added) before.forEach { (slot, stack) -> inv.setItem(slot, stack) }
+        }
+        if (!added) return false
+
+        val world = entity.world
         val loc = entity.location.clone().add(0.0, 0.95, 0.0)
-        world.spawnParticle(Particle.SPLASH, loc, 10, 0.25, 0.15, 0.25, 0.05)
-        world.spawnParticle(Particle.CAMPFIRE_COSY_SMOKE, loc, 3, 0.2, 0.15, 0.2, 0.02)
-        world.playSound(loc, Sound.ENTITY_GENERIC_SPLASH, 0.8f, 1.15f)
+        repeat(items.size) {
+            stats?.assistCooking(player.uniqueId)
+            world.spawnParticle(Particle.SPLASH, loc, 10, 0.25, 0.15, 0.25, 0.05)
+            world.spawnParticle(Particle.CAMPFIRE_COSY_SMOKE, loc, 3, 0.2, 0.15, 0.2, 0.02)
+            world.playSound(loc, Sound.ENTITY_GENERIC_SPLASH, 0.8f, 1.15f)
+        }
+        val name = items.singleOrNull()?.displayName ?: "材料${items.size}個"
         player.sendActionBar(
-            mm.deserialize("<green>${ingredientId.displayName} を投入しました</green> <gray>(${state.ingredients.size}/${NabeState.MAX_SLOTS})</gray>")
+            mm.deserialize("<green>$name を投入しました</green> <gray>(${state.ingredients.size}/${NabeState.MAX_SLOTS})</gray>")
         )
-        view.syncIngredientDisplays(world, sessionId, state.ingredients)
-        view.updateStatusIfDirty(state)
+        view.syncIngredientDisplays(world, sessionProvider().sessionId, state.ingredients)
+        view.updateStatusIfDirty(state, prediction(state))
+        return true
     }
 
     private fun collectCompletedDish(
@@ -289,27 +430,24 @@ class NabeStationService(
         world: World,
         sessionId: String
     ) {
-        val recipe = state.completedRecipeId?.let { id ->
-            skillService.getExtendedRecipes(SkillId.COOKING).firstOrNull { it.entry.id == id }
-        }
+        val dish = state.takeDish() ?: return
+        val recipe = dish.recipe
         val rewardStack = if (recipe != null) {
-            skillService.createItem(recipe.entry.resultItem, recipe.entry.resultAmount, state.qualityTier)
+            skillService.createItem(recipe.entry.resultItem, recipe.entry.resultAmount, dish.qualityTier)
         } else {
-            skillService.createYaminabe(1, state.qualityTier)
+            skillService.createYaminabe(1, dish.qualityTier)
         }
-        val expReward = recipe?.expReward ?: 15
+        val expReward = dish.expReward
 
         val leftovers = player.inventory.addItem(rewardStack)
-        leftovers.values.forEach { world.dropItemNaturally(player.location, it) }
+        leftovers.values.forEach { SessionDrops.drop(world, player.location, it, sessionId) }
 
         val dishName = recipe?.entry?.resultItem?.displayName ?: "温かい闇鍋"
         player.playSound(player.location, Sound.ENTITY_ITEM_PICKUP, 0.9f, 1.15f)
-        player.sendActionBar(
-            mm.deserialize("<gold>完成！</gold> <white>$dishName</white> <gray>を受け取りました (+${expReward} EXP)</gray>")
-        )
-        skillService.addSkillExp(player, SkillId.COOKING, expReward)
+        val expNote = if (expReward > 0) " (+${expReward} EXP)" else ""
+        player.sendActionBar(mm.deserialize("<gold>完成！</gold> <white>$dishName</white> <gray>を受け取りました$expNote</gray>"))
+        if (expReward > 0) skillService.addSkillExp(player, SkillId.COOKING, expReward)
 
-        state.reset()
         view.syncIngredientDisplays(world, sessionId, state.ingredients)
         view.updateStatusIfDirty(state)
     }

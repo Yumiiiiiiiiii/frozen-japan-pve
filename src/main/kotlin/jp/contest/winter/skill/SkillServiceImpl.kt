@@ -1,5 +1,6 @@
 package jp.contest.winter.skill
 
+import jp.contest.winter.core.SessionDrops
 import jp.contest.winter.api.HudService
 import jp.contest.winter.api.ItemId
 import jp.contest.winter.api.RecipeEntry
@@ -8,7 +9,6 @@ import jp.contest.winter.api.SkillProgress
 import jp.contest.winter.api.SkillService
 import jp.contest.winter.api.ToastPriority
 import net.kyori.adventure.text.minimessage.MiniMessage
-import org.bukkit.Material
 import org.bukkit.Sound
 import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.entity.Player
@@ -50,6 +50,11 @@ class SkillServiceImpl(
     private val mm = MiniMessage.miniMessage()
     private val progressMap = mutableMapOf<Pair<UUID, SkillId>, SkillProgress>()
     private val extendedRecipes = mutableListOf<ExtendedRecipeEntry>()
+    internal var canCookDirectly: (Player) -> Boolean = { false }
+    internal var currentItemSessionId: () -> String? = { null }
+    // 固定ホバー画像の内容と異なる設定では、実際の材料・効果を通常ホバーで表示する。
+    internal var bundledCooking: Map<String, RecipeEntry> = emptyMap()
+        private set
     internal var mochiUsuRecipe = MochiUsuRecipe()
         private set
 
@@ -60,9 +65,7 @@ class SkillServiceImpl(
     fun loadRecipes() {
         extendedRecipes.clear()
         val yaml = loadRecipesYaml()
-        val loaded = mutableListOf<ExtendedRecipeEntry>()
-        parseRecipeSection(yaml.getMapList("cooking-recipes"), SkillId.COOKING, loaded)
-        parseRecipeSection(yaml.getMapList("tech-recipes"), SkillId.TECH, loaded)
+        val loaded = readRecipes(yaml)
 
         val bundledYaml = loadBundledRecipesYaml()
         val usu = yaml.getConfigurationSection("mochi-usu")
@@ -76,23 +79,16 @@ class SkillServiceImpl(
             allowEmptyHand = usu?.getBoolean("allow-empty-hand", defaults.allowEmptyHand) ?: defaults.allowEmptyHand,
             expReward = (usu?.getInt("exp-reward", defaults.expReward) ?: defaults.expReward).coerceAtLeast(0)
         )
-        if (bundledYaml != null) {
-            val defaults = mutableListOf<ExtendedRecipeEntry>()
-            parseRecipeSection(bundledYaml.getMapList("cooking-recipes"), SkillId.COOKING, defaults)
-            parseRecipeSection(bundledYaml.getMapList("tech-recipes"), SkillId.TECH, defaults)
-            val (merged, addedIds) = RecipeMatcher.mergeMissingDefaultRecipes(loaded, defaults)
-            extendedRecipes.addAll(merged)
-            if (addedIds.isNotEmpty()) {
-                plugin.logger.info(
-                    "[SkillService] 既存 config/recipes.yml に未定義の標準レシピを補完しました: ${addedIds.joinToString(", ")}"
-                )
-            }
-        } else {
-            extendedRecipes.addAll(loaded)
-        }
-
-        if (extendedRecipes.isEmpty()) {
-            loadFallbackRecipes()
+        val bundled = bundledYaml?.let(::readRecipes).orEmpty()
+        bundledCooking = bundled.map { it.entry }.filter { it.requiredSkill == SkillId.COOKING }.associateBy { it.id }
+        val (withBundled, addedIds) = RecipeMatcher.mergeMissingDefaultRecipes(loaded, bundled)
+        val baseRecipes = withBundled.ifEmpty { mutableListOf<ExtendedRecipeEntry>().also(::loadFallbackRecipes) }
+        val (complete, fallbackIds) = RecipeMatcher.mergeMissingDefaultRecipes(baseRecipes, NewDishRecipes.defaults)
+        extendedRecipes.addAll(complete)
+        if (addedIds.isNotEmpty() || fallbackIds.isNotEmpty()) {
+            plugin.logger.info(
+                "[SkillService] config/recipes.yml に未定義の標準レシピを補完しました: ${(addedIds + fallbackIds).joinToString(", ")}"
+            )
         }
         plugin.logger.info("[SkillService] レシピ読込完了: ${extendedRecipes.size} 件")
     }
@@ -102,6 +98,11 @@ class SkillServiceImpl(
 
     override fun getSkillProgress(playerId: UUID, skillId: SkillId): SkillProgress =
         progressMap[playerId to skillId] ?: SkillExpLogic.defaultProgress(skillId)
+
+    internal fun addOfflineSkillExp(playerId: UUID, skillId: SkillId, amount: Int) {
+        val (updated, _) = SkillExpLogic.addExp(getSkillProgress(playerId, skillId), amount)
+        progressMap[playerId to skillId] = updated
+    }
 
     override fun addSkillExp(player: Player, skillId: SkillId, amount: Int): SkillProgress {
         val current = getSkillProgress(player.uniqueId, skillId)
@@ -134,13 +135,21 @@ class SkillServiceImpl(
     }
 
     override fun createItem(itemId: ItemId, amount: Int, qualityTier: Int): ItemStack =
-        ItemFactory.createItem(itemId, amount, qualityTier)
+        ItemFactory.createItem(itemId, amount, qualityTier).also { stack ->
+            if (NabeIngredients.protectsVanillaUse(itemId)) {
+                currentItemSessionId()?.let { SessionDrops.stamp(stack, it) }
+            }
+        }
 
     fun createYaminabe(amount: Int = 1, qualityTier: Int = 1): ItemStack =
-        ItemFactory.createYaminabe(amount, qualityTier)
+        ItemFactory.createYaminabe(amount, qualityTier).also { stack ->
+            currentItemSessionId()?.let { SessionDrops.stamp(stack, it) }
+        }
 
     override fun identifyItem(itemStack: ItemStack?): ItemId? =
-        ItemFactory.identifyItem(itemStack)
+        ItemFactory.identifyItem(itemStack)?.takeIf { isCurrentSessionItem(itemStack) }
+
+    internal fun isCurrentSessionItem(stack: ItemStack?) = SessionDrops.isCurrent(stack, currentItemSessionId())
 
     override fun getRecipes(skillId: SkillId?): List<RecipeEntry> =
         if (skillId == null) {
@@ -163,39 +172,14 @@ class SkillServiceImpl(
      * 鍋に投入可能な食材 ItemId を解決する（カスタムアイテム＋バニラ代用品対応）。
      */
     fun resolveNabeIngredient(stack: ItemStack?): ItemId? {
-        if (stack == null || stack.type.isAir) return null
-        val custom = identifyItem(stack)
-        if (custom == ItemId.SNOW_VEGETABLE || custom == ItemId.FIREWOOD || custom == ItemId.SCRAP || custom == ItemId.FRESH_MOCHI) {
-            return custom
-        }
-        return when (stack.type) {
-            Material.CARROT,
-            Material.POTATO,
-            Material.BAKED_POTATO,
-            Material.BROWN_MUSHROOM,
-            Material.RED_MUSHROOM,
-            Material.BEETROOT,
-            Material.SWEET_BERRIES -> ItemId.SNOW_VEGETABLE
-            Material.OAK_LOG,
-            Material.SPRUCE_LOG,
-            Material.BIRCH_LOG,
-            Material.STICK -> ItemId.FIREWOOD
-            Material.IRON_NUGGET,
-            Material.IRON_INGOT -> ItemId.SCRAP
-            else -> null
-        }
+        if (stack == null || stack.type.isAir || ItemFactory.isYaminabe(stack) || !isCurrentSessionItem(stack)) return null
+        return NabeIngredients.resolve(ItemFactory.identifyItem(stack), stack.type)
     }
 
-    fun countItem(player: Player, itemId: ItemId): Int {
-        var total = 0
-        for (stack in player.inventory.contents) {
-            if (stack == null || stack.type.isAir) continue
-            if (identifyItem(stack) == itemId) {
-                total += stack.amount
-            }
-        }
-        return total
-    }
+    fun countItem(player: Player, itemId: ItemId): Int = countMatchingItem(player, itemId, ::identifyItem)
+
+    private fun countMatchingItem(player: Player, itemId: ItemId, identify: (ItemStack?) -> ItemId?): Int =
+        player.inventory.contents.sumOf { if (it != null && identify(it) == itemId) it.amount else 0 }
 
     /**
      * セッション開始時の初期装備（オリジナル武器「雪国の石鉈」＋バニラ石ツール3種）を重複なく付与する。
@@ -234,14 +218,14 @@ class SkillServiceImpl(
         for (slot in 0 until inv.size) {
             val stack = inv.getItem(slot) ?: continue
             if (stack.type.isAir) continue
-            if (identifyItem(stack) != null || ItemFactory.isStarterTool(stack) || ItemFactory.isYaminabe(stack)) {
+            if (ItemFactory.identifyItem(stack) != null || ItemFactory.isStarterTool(stack) || ItemFactory.isYaminabe(stack)) {
                 inv.setItem(slot, null)
                 removed++
             }
         }
         val cursor = player.itemOnCursor
         if (!cursor.type.isAir &&
-            (identifyItem(cursor) != null || ItemFactory.isStarterTool(cursor) || ItemFactory.isYaminabe(cursor))
+            (ItemFactory.identifyItem(cursor) != null || ItemFactory.isStarterTool(cursor) || ItemFactory.isYaminabe(cursor))
         ) {
             player.setItemOnCursor(null)
             removed++
@@ -249,19 +233,25 @@ class SkillServiceImpl(
         return removed
     }
 
-    fun consumeItem(player: Player, itemId: ItemId, amount: Int): Boolean {
+    fun consumeItem(player: Player, itemId: ItemId, amount: Int): Boolean =
+        consumeMatchingItem(player, itemId, amount, ::identifyItem)
+
+    private fun consumeMatchingItem(
+        player: Player, itemId: ItemId, amount: Int, identify: (ItemStack?) -> ItemId?
+    ): Boolean {
         if (amount <= 0) return true
-        if (countItem(player, itemId) < amount) return false
-        var remaining = amount
+        if (countMatchingItem(player, itemId, identify) < amount) return false
         val inv = player.inventory
+        var remaining = amount
         for (slot in 0 until inv.size) {
             val stack = inv.getItem(slot) ?: continue
-            if (stack.type.isAir || identifyItem(stack) != itemId) continue
+            if (stack.type.isAir || identify(stack) != itemId) continue
             if (stack.amount <= remaining) {
                 remaining -= stack.amount
                 inv.setItem(slot, null)
             } else {
                 stack.amount -= remaining
+                inv.setItem(slot, stack)
                 remaining = 0
             }
             if (remaining <= 0) break
@@ -290,15 +280,19 @@ class SkillServiceImpl(
         }
     }
 
-    fun buildInventoryItemCounts(player: Player): Map<ItemId, Int> {
+    fun buildInventoryItemCounts(player: Player, skillId: SkillId? = null): Map<ItemId, Int> {
+        val identify = ingredientIdentifier(skillId)
         val counts = mutableMapOf<ItemId, Int>()
         for (stack in player.inventory.contents) {
             if (stack == null || stack.type.isAir) continue
-            val id = identifyItem(stack) ?: continue
+            val id = identify(stack) ?: continue
             counts[id] = (counts[id] ?: 0) + stack.amount
         }
         return counts
     }
+
+    private fun ingredientIdentifier(skillId: SkillId?): (ItemStack?) -> ItemId? =
+        if (skillId == SkillId.COOKING) ::resolveNabeIngredient else ::identifyItem
 
     fun craftTechRecipe(player: Player, recipeId: String): CraftOutcome =
         craftRecipe(player, recipeId, SkillId.TECH)
@@ -307,13 +301,19 @@ class SkillServiceImpl(
         craftRecipe(player, recipeId, SkillId.COOKING)
 
     private fun craftRecipe(player: Player, recipeId: String, skillId: SkillId): CraftOutcome {
+        if (skillId == SkillId.COOKING && !canCookDirectly(player)) {
+            return CraftOutcome(false, CraftCheckResult.MISSING_INGREDIENTS, "試合中の行動可能な参加者のみ料理できます")
+        }
         val ext = extendedRecipes.firstOrNull {
             it.entry.id.equals(recipeId, ignoreCase = true) && it.entry.requiredSkill == skillId
         } ?: return CraftOutcome(false, CraftCheckResult.MISSING_INGREDIENTS, "レシピが見つかりません: $recipeId")
 
         val recipe = ext.entry
+        if (skillId == SkillId.COOKING && FoodEffects[recipe.resultItem] != null) {
+            return CraftOutcome(false, CraftCheckResult.MISSING_INGREDIENTS, "この料理は大鍋で作ってください", ext)
+        }
         val level = getSkillLevel(player.uniqueId, skillId)
-        val counts = buildInventoryItemCounts(player)
+        val counts = buildInventoryItemCounts(player, skillId)
         val check = CraftingLogic.checkCraft(level, counts, recipe)
 
         if (check == CraftCheckResult.INSUFFICIENT_LEVEL) {
@@ -323,15 +323,20 @@ class SkillServiceImpl(
             return CraftOutcome(false, check, "必要素材が不足しています", ext)
         }
 
+        val identify = ingredientIdentifier(skillId)
         for ((itemId, req) in recipe.ingredients) {
-            if (!consumeItem(player, itemId, req)) {
+            if (!consumeMatchingItem(player, itemId, req, identify)) {
                 return CraftOutcome(false, CraftCheckResult.MISSING_INGREDIENTS, "素材の消費に失敗しました", ext)
             }
         }
 
         val created = createItem(recipe.resultItem, recipe.resultAmount)
         val leftovers = player.inventory.addItem(created)
-        leftovers.values.forEach { player.world.dropItemNaturally(player.location, it) }
+        val session = currentItemSessionId()
+        leftovers.values.forEach {
+            if (session != null) SessionDrops.drop(player.world, player.location, it, session)
+            else player.world.dropItemNaturally(player.location, it)
+        }
 
         val sound = if (skillId == SkillId.COOKING) Sound.BLOCK_BREWING_STAND_BREW else Sound.BLOCK_ANVIL_USE
         player.playSound(player.location, sound, 0.7f, 1.35f)
@@ -348,45 +353,10 @@ class SkillServiceImpl(
         progressMap.clear()
     }
 
-    private fun parseRecipeSection(
-        entries: List<Map<*, *>>,
-        skillId: SkillId,
-        target: MutableList<ExtendedRecipeEntry>
-    ) {
-        for (raw in entries) {
-            val id = raw["id"]?.toString()?.takeIf { it.isNotBlank() } ?: continue
-            val resultKey = raw["result-item"]?.toString()?.trim()?.uppercase() ?: continue
-            val resultItem = runCatching { ItemId.valueOf(resultKey) }.getOrNull() ?: continue
-            val resultAmount = (raw["result-amount"] as? Number)?.toInt()?.coerceAtLeast(1) ?: 1
-            val reqLevel = (raw["required-level"] as? Number)?.toInt()?.coerceAtLeast(1) ?: 1
-            val expReward = (raw["exp-reward"] as? Number)?.toInt()?.coerceAtLeast(0) ?: 20
-            val description = raw["description"]?.toString().orEmpty()
-
-            val ingredients = linkedMapOf<ItemId, Int>()
-            val rawIng = raw["ingredients"] as? Map<*, *>
-            if (rawIng != null) {
-                for ((k, v) in rawIng) {
-                    val item = runCatching { ItemId.valueOf(k.toString().trim().uppercase()) }.getOrNull() ?: continue
-                    val count = (v as? Number)?.toInt()?.coerceAtLeast(1) ?: 1
-                    ingredients[item] = count
-                }
-            }
-
-            target.add(
-                ExtendedRecipeEntry(
-                    entry = RecipeEntry(
-                        id = id,
-                        resultItem = resultItem,
-                        resultAmount = resultAmount,
-                        requiredSkill = skillId,
-                        requiredLevel = reqLevel,
-                        ingredients = ingredients,
-                        description = description
-                    ),
-                    expReward = expReward
-                )
-            )
-        }
+    private fun readRecipes(yaml: YamlConfiguration): List<ExtendedRecipeEntry> {
+        val warn: (String) -> Unit = { plugin.logger.warning("[SkillService] $it") }
+        return RecipeConfig.read(yaml.get("cooking-recipes"), SkillId.COOKING, warn) +
+            RecipeConfig.read(yaml.get("tech-recipes"), SkillId.TECH, warn)
     }
 
     private fun loadBundledRecipesYaml(): YamlConfiguration? {
@@ -413,8 +383,8 @@ class SkillServiceImpl(
         }
     }
 
-    private fun loadFallbackRecipes() {
-        extendedRecipes.addAll(
+    private fun loadFallbackRecipes(target: MutableList<ExtendedRecipeEntry>) {
+        target.addAll(
             listOf(
                 ExtendedRecipeEntry(
                     RecipeEntry("roasted_sweet_potato", ItemId.ROASTED_SWEET_POTATO, 2, SkillId.COOKING, 1, mapOf(ItemId.SNOW_VEGETABLE to 1), "防寒+5℃・体温小回復"),

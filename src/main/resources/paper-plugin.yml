@@ -4,7 +4,7 @@ main: jp.contest.winter.WinterPlugin
 api-version: '26.3'
 permissions:
   winter.ui:
-    description: 統合メニュー・Canvas Dialog の操作（/winter ui click, /winter ui shader）および進行中の門前交渉を開く
+    description: レシピ帳（/winter recipes）・統合メニュー・Canvas Dialog の操作（/winter ui click, /winter ui shader）および進行中の門前交渉を開く
     default: true
   winter.result:
     description: 直近セッションのリザルト画面を閲覧する（/winter result）

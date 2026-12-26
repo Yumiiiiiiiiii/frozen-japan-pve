@@ -346,6 +346,16 @@ class WorldBlockServiceTest {
     }
 
     @Test
+    fun mountainMushroomsDropOnlyFromLogsBelowTheQuarterChance() {
+        assertTrue(WorldBlockRules.dropsMountainMushroom(ZoneId.MOUNTAIN, Material.OAK_LOG, 0.0))
+        assertTrue(WorldBlockRules.dropsMountainMushroom(ZoneId.MOUNTAIN, Material.STRIPPED_BIRCH_WOOD, 0.249))
+        assertFalse(WorldBlockRules.dropsMountainMushroom(ZoneId.MOUNTAIN, Material.OAK_LOG, 0.25))
+        assertFalse(WorldBlockRules.dropsMountainMushroom(ZoneId.MOUNTAIN, Material.STONE, 0.0))
+        assertFalse(WorldBlockRules.dropsMountainMushroom(ZoneId.CITY, Material.OAK_LOG, 0.0))
+        assertFalse(WorldBlockRules.dropsMountainMushroom(null, Material.OAK_LOG, 0.0))
+    }
+
+    @Test
     fun snowIsBlockedInTownCityAndBridgeAndAboveAllIce() {
         val zones = mapOf(
             ZoneId.MOUNTAIN to BoundingBox3i(72, 12, 148, 179, 154, 305),

@@ -9,6 +9,13 @@
           "type": "minecraft:model",
           "model": "winter:item/roasted_beans"
         }
+      },
+      {
+        "when": "winter:old_coin",
+        "model": {
+          "type": "minecraft:model",
+          "model": "winter:item/old_coin"
+        }
       }
     ],
     "fallback": {

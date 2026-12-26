@@ -21,6 +21,9 @@ internal class HandWarmerEffects {
     fun clear() = expiresAt.clear()
 
     companion object {
+        fun canActivate(dead: Boolean, spectator: Boolean, frozen: Boolean, downed: Boolean) =
+            !dead && !spectator && !frozen && !downed
+
         const val RESISTANCE_C = 12.0
         private const val DURATION_TICKS = 60 * 20
     }

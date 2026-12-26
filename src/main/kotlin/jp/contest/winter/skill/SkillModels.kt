@@ -34,7 +34,7 @@ object SkillExpLogic {
     fun addExp(current: SkillProgress, amount: Int): Pair<SkillProgress, Int> {
         val safeAmount = amount.coerceAtLeast(0)
         var level = current.level.coerceAtLeast(1)
-        var exp = current.currentExp.coerceAtLeast(0) + safeAmount
+        var exp = current.currentExp.coerceAtLeast(0).toLong() + safeAmount
         var next = nextLevelExp(level)
         var gainedLevels = 0
 
@@ -48,7 +48,7 @@ object SkillExpLogic {
         return SkillProgress(
             skillId = current.skillId,
             level = level,
-            currentExp = exp,
+            currentExp = exp.toInt(),
             nextLevelExp = next
         ) to gainedLevels
     }

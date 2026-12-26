@@ -55,3 +55,13 @@ snow_oni:
   run-speed: 0.38
   knockback-resistance: 0.80
   scale: 1.5
+winter_bear:
+  max-hp: 70
+  player-count-hp-step: 0.25
+  attack-damage: 6.0  # 左右の爪。両手と突進は combat.yml で指定。
+  hearth-damage: 0  # 冬熊は大囲炉裏・拠点・柵を攻撃しないため未使用。
+  # 移動属性値。通常地面で巡回は毎秒約0.67、追跡は毎秒約5ブロック。
+  walk-speed: 0.12482545953785715
+  run-speed: 0.34099716973523675
+  knockback-resistance: 0.80
+  scale: 1.0

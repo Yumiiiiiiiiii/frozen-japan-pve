@@ -1,0 +1,19 @@
+{
+  "model": {
+    "type": "minecraft:select",
+    "property": "minecraft:custom_model_data",
+    "cases": [
+      {
+        "when": "winter:wild_mushroom",
+        "model": {
+          "type": "minecraft:model",
+          "model": "winter:item/wild_mushroom"
+        }
+      }
+    ],
+    "fallback": {
+      "type": "minecraft:model",
+      "model": "minecraft:item/brown_mushroom"
+    }
+  }
+}
