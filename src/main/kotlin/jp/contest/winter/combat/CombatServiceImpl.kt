@@ -323,7 +323,7 @@ class CombatServiceImpl(
             }
             clearAllCombatEntities(sessionService.sessionId, clearZones = (to == SeasonStage.RISSHUN), clearDrops = false)
             survivors.forEach { (type, point, home, hp) ->
-                createEnemy(type, point.toLocation(targetWorld), enforceSpawnExclusion = false, home = home)?.let {
+                createEnemy(type, point.toLocation(targetWorld), mode = SpawnMode.STAGE_TRANSFER, home = home)?.let {
                     it.health = minOf(it.health, hp)
                 }
             }
@@ -379,7 +379,7 @@ class CombatServiceImpl(
     }
 
     internal fun spawnDebugAt(type: EnemyType, location: Location): LivingEntity? =
-        if (allowsIndividualSpawn()) createEnemy(type, location, enforceSpawnExclusion = false) else null
+        if (allowsIndividualSpawn()) createEnemy(type, location, mode = SpawnMode.DEBUG) else null
 
     private fun allowsIndividualSpawn(): Boolean =
         !isPaused && (sessionService.phase != GamePhase.ACTIVE ||
@@ -433,19 +433,24 @@ class CombatServiceImpl(
         return bear
     }
 
+    private enum class SpawnMode { NORMAL, STAGE_TRANSFER, DEBUG }
+
     private fun createEnemy(
         type: EnemyType,
         location: Location,
-        enforceSpawnExclusion: Boolean = true,
+        mode: SpawnMode = SpawnMode.NORMAL,
         home: AnchorPoint? = null
     ): LivingEntity? {
         val bear = type == EnemyType.WINTER_BEAR
-        if ((enforceSpawnExclusion || bear) &&
+        val enforceSpawnExclusion = mode != SpawnMode.DEBUG && (mode == SpawnMode.NORMAL || bear)
+        if (enforceSpawnExclusion &&
             spawnPoints().exclusion(location.toAnchor(), config.mapAnchors, hearthRegion, bear) != null) {
             return null
         }
         if (!location.isWorldLoaded) return null
-        if (bear && (!inBearTerritory(location) || bearCount() >= BearTuning.HARD_CAP)) return null
+        if (bear && ((enforceSpawnExclusion && !inBearTerritory(location)) || bearCount() >= BearTuning.HARD_CAP)) {
+            return null
+        }
         val factory = factories[type] ?: return null
         val world = location.world ?: return null
         if (!isSpawnChunkReady(world, location)) return null

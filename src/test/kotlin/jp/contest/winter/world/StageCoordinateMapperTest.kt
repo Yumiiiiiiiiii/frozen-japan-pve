@@ -94,6 +94,10 @@ class StageCoordinateMapperTest {
 
     @Test fun caveAndRepairLocationsMoveOnlyOnce() {
         val plan = CaveTerrainPlanner.plan(CaveParameters(origin, 40, 123))
+        val bedrock = Material.BEDROCK.name.lowercase()
+        val shell = plan.blocks.filterValues { it == bedrock }.keys
+        assertTrue(shell.isNotEmpty())
+        val dedicated = StageCoordinateMapper(emptyMap())
         val queue = RepairQueueModel<String>()
         queue.register(plan.core, "stone")
         queue.breakBlock(plan.core)
@@ -101,6 +105,10 @@ class StageCoordinateMapperTest {
             val moved = plan.placed(shared[stage])
             assertEquals(plan.parameters, moved.parameters)
             assertEquals(plan.blocks.size, moved.blocks.size)
+            assertEquals(shared.toStageRegion(plan.bounds, stage), moved.bounds)
+            assertEquals(shared.toStageRegion(plan.caveBounds, stage), moved.caveBounds)
+            assertEquals(shell.mapTo(hashSetOf(), shared[stage]::shift), moved.blocks.filterValues { it == bedrock }.keys)
+            assertEquals(plan, plan.placed(dedicated[stage]))
             assertEquals(setOf(moved.core), queue.getBrokenBlocks())
             assertEquals(plan.blocks.entries.first().value, moved.blocks[shared[stage].shift(plan.blocks.keys.first())])
             queue.move(StagePlacement("winter", 1000))

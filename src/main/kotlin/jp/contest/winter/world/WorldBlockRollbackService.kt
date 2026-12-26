@@ -93,7 +93,7 @@ class WorldBlockRollbackService internal constructor(
     }
 
     /** 1 tick に最大 200 ブロックを復元する。チャンクの保存は Paper の自動保存に任せる。 */
-    internal fun tickRecovery(): Int? {
+    internal fun tickRecovery(onRestoreStart: () -> Unit = {}): Int? {
         val work = recovery ?: return null
         try {
             val deletion = work.deletion
@@ -110,6 +110,7 @@ class WorldBlockRollbackService internal constructor(
                 check(missing.isEmpty()) { "復元対象のワールドが未ロードです $missing" }
                 work.blocks = records.blocks.iterator()
                 work.count = records.blocks.size
+                if (work.count > 0) onRestoreStart()
             }
             val blocks = checkNotNull(work.blocks)
             if (blocks.hasNext()) {
