@@ -2,7 +2,7 @@ package jp.contest.winter.temp
 
 import jp.contest.winter.api.ItemId
 import jp.contest.winter.skill.NabeIngredients
-import jp.contest.winter.world.HearthWeaponGuard
+import jp.contest.winter.world.HearthInteractionDecision
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import java.util.UUID
@@ -46,6 +46,6 @@ class HandWarmerEffectsTest {
         players.forEach { effects.refresh(it, 0) }
         effects.clear()
         players.forEach { assertEquals(0.0, effects.bonus(it, 1)) }
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(ItemId.HAND_WARMER, ItemId.HAND_WARMER.baseMaterial))
+        assertEquals(HearthInteractionDecision.USE_ITEM, HearthInteractionDecision.decide(ItemId.HAND_WARMER))
     }
 }

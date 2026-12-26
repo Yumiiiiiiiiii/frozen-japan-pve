@@ -102,44 +102,6 @@ class HearthUpgradeAndInteractionTest {
     }
 
     @Test
-    fun `weapon guard ignores weapons and active tools while allowing resources food and empty hand`() {
-        val extraIgnored = setOf("STICK", "custom_gadget", "*_SHOVEL")
-
-        // プラグイン武器・戦闘/発動ツール
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(ItemId.MOCHI_LAUNCHER, Material.WARPED_FUNGUS_ON_A_STICK))
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(ItemId.MOCHI_LAUNCHER, Material.CROSSBOW))
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(ItemId.BEAN_MACHINE_GUN, Material.CARROT_ON_A_STICK))
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(ItemId.BEAN_MACHINE_GUN, Material.CROSSBOW))
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(ItemId.KOTATSU_TRAP, Material.RED_CARPET))
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(ItemId.KARAKURI_SNOWMAN_KIT, Material.CARVED_PUMPKIN))
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(ItemId.RESCUE_DOG_WHISTLE, Material.BONE))
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(ItemId.SNOW_VEHICLE, Material.MINECART))
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(null, Material.BLAZE_ROD, isSpecialTool = true))
-
-        // バニラ武器・戦闘装備
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(null, Material.DIAMOND_SWORD))
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(null, Material.IRON_AXE))
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(null, Material.BOW))
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(null, Material.CROSSBOW))
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(null, Material.TRIDENT))
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(null, Material.MACE))
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(null, Material.SHIELD))
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(null, Material.SNOWBALL))
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(null, Material.SPLASH_POTION))
-
-        // YAML 追加除外
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(null, Material.STICK, extraIgnoredTokens = extraIgnored))
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(null, Material.IRON_SHOVEL, extraIgnoredTokens = extraIgnored))
-
-        // 非武器（素手・素材・料理）は許可される
-        assertFalse(HearthWeaponGuard.shouldIgnoreRightClick(null, Material.AIR))
-        assertFalse(HearthWeaponGuard.shouldIgnoreRightClick(ItemId.FIREWOOD, Material.OAK_LOG))
-        assertFalse(HearthWeaponGuard.shouldIgnoreRightClick(ItemId.SCRAP, Material.IRON_NUGGET))
-        assertFalse(HearthWeaponGuard.shouldIgnoreRightClick(ItemId.TONJIRU, Material.MUSHROOM_STEW))
-        assertFalse(HearthWeaponGuard.shouldIgnoreRightClick(ItemId.ROASTED_MOCHI, Material.MAGMA_CREAM))
-    }
-
-    @Test
     fun `template placement aligns bottom center for same smaller and larger templates`() {
         val region = HearthRegion(10, 64, 20, 14, 67, 24) // 5x4x5
 

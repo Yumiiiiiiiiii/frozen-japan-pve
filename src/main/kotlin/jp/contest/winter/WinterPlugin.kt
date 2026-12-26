@@ -28,6 +28,8 @@ import jp.contest.winter.combat.MochiLauncherHandler
 import jp.contest.winter.combat.WeaponUseListener
 import jp.contest.winter.cooking.MochiUsuStation
 import jp.contest.winter.cooking.NabeStationService
+import jp.contest.winter.core.LobbyVoteService
+import jp.contest.winter.core.RecoveryLockCoordinator
 import jp.contest.winter.core.SessionServiceImpl
 import jp.contest.winter.core.SleepController
 import jp.contest.winter.core.ItemCatalog
@@ -126,6 +128,7 @@ class WinterPlugin : JavaPlugin() {
     private lateinit var setupDialog: SetupDialog
     private lateinit var caveGenerator: CaveGeneratorService
     private lateinit var lobbyItemController: LobbyItemController
+    private lateinit var lobbyVoteService: LobbyVoteService
     private lateinit var resourcePackService: ResourcePackService
     private lateinit var twoHandedStance: TwoHandedStanceService
     private lateinit var kotatsuTrapService: KotatsuTrapService
@@ -207,11 +210,12 @@ class WinterPlugin : JavaPlugin() {
         hudService.zoneProvider = mapConfigManager::zoneAt
         hudRef = hudService
         val mapStageService = MapStageServiceImpl(this, { mapConfigManager.currentConfig }, hudService) {
-            mapConfigManager.spawns.run { bandits + oni + bears }
+            mapConfigManager.spawns.run { bandits + oni + bears + waypoints }
         }
         mapStageService.tickets = chunkTickets
         mapStageService.radius = { mapConfigManager.forceLoadChunkRadius }
         mapStageService.mapperProvider = { mapConfigManager.mapper }
+        mapStageService.extraRegions = mapConfigManager::allLocalRegions
         mapConfigManager.activeStage = { mapStageService.activeStage }
         mapStageService.extraAnchors = {
             mapConfigManager.mochiUsus + mapConfigManager.shrineBoxes +
@@ -352,7 +356,7 @@ class WinterPlugin : JavaPlugin() {
             displayFacade = displayFacade
         )
         sessionRef = sessionImpl
-        mapStageService.transitionPlayers = sessionImpl::onlineParticipants
+        mapStageService.transitionPlayers = sessionImpl::onlineTransitionPlayers
         combatService.activePlayerCountProvider = sessionImpl::activePlayerCount
         temperatureService.activeParticipantsProvider = sessionImpl::activeParticipants
         playerDownedService.activeParticipantsProvider = sessionImpl::activeParticipants
@@ -420,6 +424,13 @@ class WinterPlugin : JavaPlugin() {
         )
         mochiUsuStation.stats = sessionImpl.stats
         nabeStationService.stats = sessionImpl.stats
+        lobbyVoteService = LobbyVoteService(
+            plugin = this,
+            sessionProvider = { sessionImpl },
+            gateEnabledProvider = { mapConfigManager.gateNegotiationEnabled },
+            applyGateEnabled = { enabled -> mapConfigManager.setGateNegotiationEnabled(enabled) },
+            validateBeforeStart = { mapConfigManager.validate().isReady }
+        )
         dialogService = DialogService(
             plugin = this,
             combat = combatService,
@@ -431,19 +442,32 @@ class WinterPlugin : JavaPlugin() {
             allySummonProvider = { allySummonService },
             snowVehicleProvider = { snowVehicleService },
             nabe = nabeStationService,
-            setupValidator = { mapConfigManager.validate() }
+            setupValidator = { mapConfigManager.validate() },
+            lobbyVoteProvider = { lobbyVoteService }
         )
         sessionImpl.onShowResult = { player, result -> dialogService.openResult(player, result) }
+        sessionImpl.onResultPresented = { lobbyVoteService.onResultPresented() }
+        sessionImpl.onLobbyEntered = { lobbyVoteService.onLobbyEntered() }
+        sessionImpl.onSessionStartedVoteReset = { lobbyVoteService.onSessionStarted() }
+        sessionImpl.onParticipantLeftForVote = {
+            if (sessionImpl.phase == GamePhase.ACTIVE || sessionImpl.phase == GamePhase.TRANSITIONING) {
+                if (lobbyVoteService.engine.reevaluateGiveUpAfterDeparture(lobbyVoteService.getGiveUpEligibleIds())) {
+                    lobbyVoteService.engine.resetGiveUpVotes()
+                    sessionImpl.tryStopSession()
+                }
+            }
+        }
         dialogStationController = DialogStationController(
             plugin = this,
             configProvider = configProvider,
-            dashboardAnchorProvider = { mapConfigManager.dashboardAnchor?.let(mapConfigManager.placement::shift) },
+            dashboardAnchorProvider = { stage -> mapConfigManager.dashboardAnchor?.let { mapConfigManager.mapper.toStagePoint(it, stage) } },
             sessionProvider = { sessionImpl },
             baseDefenseProvider = { baseDefenseService },
             mapStageService = mapStageService,
             temperatureService = temperatureService,
             skillService = skillService,
-            dialogService = dialogService
+            dialogService = dialogService,
+            weaponRegistry = weaponRegistry
         )
         setupWandController = SetupWandController(this, mapConfigManager) {
             sessionImpl.phase == jp.contest.winter.api.GamePhase.LOBBY
@@ -461,6 +485,7 @@ class WinterPlugin : JavaPlugin() {
             snowControl.reset()
             setupWandController.visualizer.refresh()
             mapStageService.onConfigReloaded()
+            mapStageService.syncAllMapForceLoadedChunks()
             baseDefenseService.reloadDestructibles()
             val world = mapStageService.getWorld(sessionImpl.currentStage)
             if (world != null) {
@@ -476,9 +501,9 @@ class WinterPlugin : JavaPlugin() {
         }
 
         val itemUseListener = ItemUseListener(
+            plugin = this,
             skillService = skillService,
             temperatureService = temperatureService,
-            baseDefenseService = baseDefenseService,
             sessionService = sessionProxy,
             inStageWorld = { it.world == mapStageService.getWorld(sessionImpl.currentStage) },
             isDownedProvider = playerDownedService::isDowned
@@ -520,20 +545,25 @@ class WinterPlugin : JavaPlugin() {
             skillService.removeSessionItems(player)
             skillService.grantStarterKit(player)
         }
+        sessionImpl.onRemoveLobbyItems = { player ->
+            lobbyItemController.removeFrom(player)
+        }
         sessionImpl.onExpiredParticipant = { player -> skillService.removeSessionItems(player) }
         displayFacade.addTwoTickHook(beanMachineGunHandler::tickTwoTick)
         val launcherConfig = loadLauncherConfig()
         WeaponDebug.enabled = launcherConfig.getBoolean("debug-log", false)
         WeaponDebug.sink = logger::info
         twoHandedStance = TwoHandedStanceService(this, skillService, launcherConfig.getBoolean("two-handed.pose", true))
-        val weaponUseListener = WeaponUseListener(weaponRegistry, skillService, combatService::isAttributedWeaponDamage)
+        val weaponUseListener = WeaponUseListener(
+            weaponRegistry, skillService, combatService::isAttributedWeaponDamage,
+            dialogStationController::handleHearthRightClick
+        )
 
         val rollback = baseDefenseService.rollback
         caveGenerator = CaveGeneratorService(this, mapConfigManager, mapStageService, chunkTickets) {
             sessionImpl.phase == jp.contest.winter.api.GamePhase.LOBBY && !rollback.pendingRecovery && !rollback.active
         }
         fun spawnAllBaseStations(world: World, sid: String) {
-            if (rollback.pendingRecovery && !sessionImpl.springDisplay) return
             baseDefenseService.bindSessionContext(sid) { mapStageService.getWorld(sessionImpl.currentStage) }
             nabeStationService.syncAnchorsAndRespawn(world, sid)
             mochiUsuStation.spawn(world, sid)
@@ -570,16 +600,98 @@ class WinterPlugin : JavaPlugin() {
         }
 
         var recoveryTask: org.bukkit.scheduler.BukkitTask? = null
+        var recoveryHudTask: org.bukkit.scheduler.BukkitTask? = null
+        var recoveryBar: net.kyori.adventure.bossbar.BossBar? = null
         var afterRecovery: (() -> Unit)? = null
-        fun recoverWorldChanges(): Boolean {
+
+        fun stopRecoveryHud() {
+            recoveryHudTask?.cancel()
+            recoveryHudTask = null
+            val bar = recoveryBar ?: return
+            Bukkit.getOnlinePlayers().forEach { it.hideBossBar(bar) }
+            recoveryBar = null
+        }
+
+        fun startRecoveryHud() {
+            stopRecoveryHud()
+            val bar = net.kyori.adventure.bossbar.BossBar.bossBar(
+                mm.deserialize("<yellow><bold>マップ修復中... 0%</bold></yellow>"),
+                0.0f,
+                net.kyori.adventure.bossbar.BossBar.Color.YELLOW,
+                net.kyori.adventure.bossbar.BossBar.Overlay.PROGRESS
+            )
+            recoveryBar = bar
+            Bukkit.getOnlinePlayers().forEach { it.showBossBar(bar) }
+            // 共有 10tick スケジューラで修復進捗をリアルタイム更新
+            recoveryHudTask = server.scheduler.runTaskTimer(this, Runnable {
+                val progress = rollback.recoveryProgress()
+                if (progress == null) {
+                    stopRecoveryHud()
+                    return@Runnable
+                }
+                val pct = progress.percent
+                val msg = mm.deserialize("<yellow><bold>マップ修復中... $pct%</bold></yellow>")
+                bar.name(msg)
+                bar.progress((pct / 100.0f).coerceIn(0.0f, 1.0f))
+                Bukkit.getOnlinePlayers().forEach { player ->
+                    player.showBossBar(bar)
+                    player.sendActionBar(msg)
+                }
+            }, 10L, 10L)
+        }
+
+        fun notifyRecoveryComplete(message: String) {
+            val chat = mm.deserialize("<green><bold>[修復完了]</bold></green> <white>$message</white>")
+            val toast = mm.deserialize("<green><bold>$message</bold></green>")
+            hudService.pushToast(toast, jp.contest.winter.api.ToastPriority.EVENT, 80L)
+            val completeBar = net.kyori.adventure.bossbar.BossBar.bossBar(
+                toast,
+                1.0f,
+                net.kyori.adventure.bossbar.BossBar.Color.GREEN,
+                net.kyori.adventure.bossbar.BossBar.Overlay.PROGRESS
+            )
+            val online = Bukkit.getOnlinePlayers().toList()
+            online.forEach { p ->
+                p.sendMessage(chat)
+                p.sendActionBar(toast)
+                p.showBossBar(completeBar)
+                p.playSound(p.location, org.bukkit.Sound.ENTITY_PLAYER_LEVELUP, 0.5f, 1.2f)
+            }
+            if (!disabling) {
+                server.scheduler.runTaskLater(this, Runnable {
+                    Bukkit.getOnlinePlayers().forEach { it.hideBossBar(completeBar) }
+                }, 60L)
+            }
+        }
+
+        rollback.onRecoveryCompleted = { count ->
+            stopRecoveryHud()
+            if (count > 0) logger.info("ブロックを ${count} 件復元しました。")
+            if (sessionImpl.phase == jp.contest.winter.api.GamePhase.LOBBY ||
+                sessionImpl.phase == jp.contest.winter.api.GamePhase.FAILED
+            ) {
+                mapStageService.getWorld(sessionImpl.currentStage)?.let {
+                    spawnAllBaseStations(it, sessionImpl.sessionId)
+                }
+            }
+            sessionImpl.recoveryLock.onRecoveryCompleted(
+                restoredCount = count,
+                notify = { msg, _ -> notifyRecoveryComplete(msg) },
+                executeDeferredLobbyReturn = { sessionImpl.resetToLobby() }
+            )
+        }
+
+        fun recoverWorldChanges(notifyWhenDone: Boolean = false): Boolean {
             if (!rollback.pendingRecovery) return true
             if (recoveryTask != null || disabling) return false
+            sessionImpl.recoveryLock.onRecoveryStarted(notifyWhenDone)
             rollback.beginRecovery()
+            startRecoveryHud()
             recoveryTask = server.scheduler.runTaskTimer(this, Runnable {
                 val count = try {
                     rollback.tickRecovery {
                         val warning = mm.deserialize(
-                            "<red><bold>[注意]</bold></red> <yellow>ブロックの復元を開始します。完了するまで復元対象のエリアに近づかないでください。</yellow>"
+                            "<yellow><bold>[修復中]</bold></yellow> <white>マップのブロック復元を開始します。完了までお待ちください。</white>"
                         )
                         server.onlinePlayers.forEach { it.sendMessage(warning) }
                     }
@@ -587,21 +699,17 @@ class WinterPlugin : JavaPlugin() {
                     recoveryTask?.cancel()
                     recoveryTask = null
                     afterRecovery = null
+                    stopRecoveryHud()
+                    sessionImpl.recoveryLock.onRecoveryAborted()
                     logger.log(java.util.logging.Level.SEVERE,
                         "ブロック復旧を保留しました。block-rollback.wal を保持し、復旧まで試合開始を停止します。", e)
                     return@Runnable
                 } ?: return@Runnable
                 recoveryTask?.cancel()
                 recoveryTask = null
-                if (count > 0) logger.info("ブロックを ${count} 件復元しました。")
                 val resume = afterRecovery
                 afterRecovery = null
                 resume?.invoke()
-                if (sessionImpl.phase == jp.contest.winter.api.GamePhase.LOBBY) {
-                    mapStageService.getWorld(sessionImpl.currentStage)?.let {
-                        spawnAllBaseStations(it, sessionImpl.sessionId)
-                    }
-                }
             }, 1L, 1L)
             return false
         }
@@ -611,13 +719,13 @@ class WinterPlugin : JavaPlugin() {
             harvest.restoreAll()
             temperatureService.clearHandWarmers()
             rollback.finish()
-            if (!disabling) recoverWorldChanges()
+            if (!disabling) recoverWorldChanges(notifyWhenDone = true)
         }
 
         sessionImpl.setupInProgress = { caveGenerator.busy }
-        sessionImpl.recoverBeforeStart = ::recoverWorldChanges
+        sessionImpl.recoverBeforeStart = { recoverWorldChanges(notifyWhenDone = true) }
         sessionImpl.deferReplayUntilRecovered = { replay ->
-            if (recoverWorldChanges()) false else {
+            if (recoverWorldChanges(notifyWhenDone = true)) false else {
                 afterRecovery = replay
                 true
             }
@@ -637,7 +745,7 @@ class WinterPlugin : JavaPlugin() {
             jp.contest.winter.api.SeasonStage.entries.forEach { stage ->
                 mapStageService.getDedicatedWorld(stage)?.let { rollback.include(it.uid) }
             }
-            lobbyItemController.removeFromAllOnline()
+            // 参加者からロビーアイテムを撤去（CREATIVE/SPECTATOR には触れない）
             // 前試合の大鍋の具材・完成品、料理/技術スキル Lv を持ち越さない
             nabeStationService.resetAll()
             mochiUsuStation.reset()
@@ -693,17 +801,26 @@ class WinterPlugin : JavaPlugin() {
             chunkTickets.releaseAll()
             if (!disabling) {
                 // 前試合で作成したカスタム装備・武器・車両・設置キット等を整理してからロビーアイテムを配布
-                Bukkit.getOnlinePlayers().forEach { skillService.removeSessionItems(it) }
+                Bukkit.getOnlinePlayers()
+                    .filter { it.gameMode != org.bukkit.GameMode.CREATIVE && it.gameMode != org.bukkit.GameMode.SPECTATOR }
+                    .forEach { skillService.removeSessionItems(it) }
                 lobbyItemController.giveToAllOnline()
             }
         }
         sessionImpl.onSpringStationsRespawn = ::spawnAllBaseStations
-        sessionImpl.onSessionEnded = {
-            baseDefenseService.despawnRepairDepot()
-            snowVehicleService.despawnGarageStation()
-            hearthVisualService.despawn()
-            dialogStationController.despawnAll()
-            sleepController.despawnFutonInteractions()
+        sessionImpl.onSessionEnded = { resultPhase ->
+            // 敗北時は大囲炉裏(鎮火状態)・拠点ステーションの DisplayEntity を空白化させず維持する
+            if (resultPhase != GamePhase.FAILED) {
+                baseDefenseService.despawnRepairDepot()
+                snowVehicleService.despawnGarageStation()
+                hearthVisualService.despawn()
+                dialogStationController.despawnAll()
+                sleepController.despawnFutonInteractions()
+                nabeStationService.despawnAll()
+                mochiUsuStation.despawn()
+            } else {
+                hearthVisualService.updateOverheadTextIfDirty()
+            }
             // 敗北・クリア後は味方NPC・こたつ・車両・ダウン状態も撤去し、試合外でのトースト継続を防ぐ
             Bukkit.getOnlinePlayers().forEach(itemUseListener::clearFoodPotions)
             sessionImpl.getParticipants().forEach(temperatureService::resetPlayerState)
@@ -714,8 +831,6 @@ class WinterPlugin : JavaPlugin() {
             allySummonService.clearAll()
             snowVehicleService.clearAll()
             combatService.clearAllCombatEntities(clearDrops = false)
-            nabeStationService.despawnAll()
-            mochiUsuStation.despawn()
             if (!sessionImpl.springDisplay) {
                 nabeStationService.resetAll()
                 mochiUsuStation.reset()
@@ -794,18 +909,19 @@ class WinterPlugin : JavaPlugin() {
         hearthVisualService.onEnable()
         setupWandController.onEnable()
         resourcePackService.onEnable()
+        lobbyVoteService.onEnable()
 
         server.pluginManager.registerEvents(displayFacade, this)
         server.pluginManager.registerEvents(sessionImpl, this)
         server.pluginManager.registerEvents(baseDefenseImpl, this)
         server.pluginManager.registerEvents(sleepController, this)
+        server.pluginManager.registerEvents(weaponUseListener, this)
         server.pluginManager.registerEvents(temperatureImpl, this)
         server.pluginManager.registerEvents(playerDownedService, this)
         server.pluginManager.registerEvents(hudImpl, this)
         server.pluginManager.registerEvents(dialogService, this)
         server.pluginManager.registerEvents(itemUseListener, this)
         server.pluginManager.registerEvents(VanillaItemGuard(sessionProxy), this)
-        server.pluginManager.registerEvents(weaponUseListener, this)
         server.pluginManager.registerEvents(twoHandedStance, this)
         twoHandedStance.onEnable()
         server.pluginManager.registerEvents(combatService, this)
@@ -819,6 +935,7 @@ class WinterPlugin : JavaPlugin() {
         server.pluginManager.registerEvents(hearthVisualService, this)
         server.pluginManager.registerEvents(setupWandController, this)
         server.pluginManager.registerEvents(lobbyItemController, this)
+        server.pluginManager.registerEvents(lobbyVoteService, this)
         server.pluginManager.registerEvents(resourcePackService, this)
 
         lifecycleManager.registerEventHandler(LifecycleEvents.COMMANDS) { event ->
@@ -850,7 +967,8 @@ class WinterPlugin : JavaPlugin() {
                 hearthVisualService,
                 hearthTemplateManager,
                 caveGenerator,
-                itemCatalog
+                itemCatalog,
+                lobbyVoteService
             )
         }
 
@@ -864,17 +982,17 @@ class WinterPlugin : JavaPlugin() {
         server.pluginManager.registerEvents(object : Listener {
             @EventHandler
             fun onWorldLoad(event: WorldLoadEvent) {
-                if (rollback.pendingRecovery) {
-                    server.scheduler.runTask(this@WinterPlugin, Runnable {
-                        if (rollback.pendingRecovery) prepareLobby()
-                    })
-                }
+                server.scheduler.runTask(this@WinterPlugin, Runnable {
+                    mapStageService.syncAllMapForceLoadedChunks()
+                    if (rollback.pendingRecovery) prepareLobby()
+                })
             }
         }, this)
 
         Bukkit.getScheduler().runTask(
             this,
             Runnable {
+                mapStageService.syncAllMapForceLoadedChunks()
                 displayFacade.cleanupSessionEntities()
                 combatService.despawnAllEnemies()
                 prepareLobby()
@@ -940,6 +1058,7 @@ class WinterPlugin : JavaPlugin() {
         if (::dialogStationController.isInitialized) dialogStationController.onDisable()
         if (::hearthVisualService.isInitialized) hearthVisualService.onDisable()
         if (::resourcePackService.isInitialized) resourcePackService.onDisable()
+        if (::lobbyVoteService.isInitialized) lobbyVoteService.onDisable()
         if (::kotatsuTrapService.isInitialized) kotatsuTrapService.onDisable()
         if (::allySummonService.isInitialized) allySummonService.onDisable()
         if (::snowVehicleService.isInitialized) snowVehicleService.onDisable()

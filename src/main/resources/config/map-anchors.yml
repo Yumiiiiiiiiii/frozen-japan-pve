@@ -21,32 +21,12 @@ lobby-spawn:
   yaw: 0.0
   pitch: 0.0
 
-# 試合開始時のプレイヤー初期スポーン地点（最大5名）
+# 試合開始時のプレイヤー初期スポーン地点
 player-spawns:
   - x: 0.5
     y: 65.0
     z: 4.5
     yaw: 180.0
-    pitch: 0.0
-  - x: 3.5
-    y: 65.0
-    z: 3.5
-    yaw: 135.0
-    pitch: 0.0
-  - x: -2.5
-    y: 65.0
-    z: 3.5
-    yaw: -135.0
-    pitch: 0.0
-  - x: 3.5
-    y: 65.0
-    z: -2.5
-    yaw: 45.0
-    pitch: 0.0
-  - x: -2.5
-    y: 65.0
-    z: -2.5
-    yaw: -45.0
     pitch: 0.0
 
 # 拠点内の固定設置物（DisplayEntity + InteractionEntity + TextDisplay）
@@ -61,6 +41,12 @@ stations:
     x: 5.5
     y: 65.0
     z: -3.5
+    yaw: 90.0
+    pitch: 0.0
+  base-dashboard:
+    x: 4.5
+    y: 65.0
+    z: 0.5
     yaw: 90.0
     pitch: 0.0
   nabe-pots:

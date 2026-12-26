@@ -42,6 +42,9 @@ object BaseDashboardDialog {
         onSummonVehicleAtGarage: (Player) -> Unit = {},
         onReopen: (Player) -> Unit,
         onOpenNegotiation: ((Player) -> Unit)? = null,
+        onGiveUpVote: ((Player) -> Unit)? = null,
+        giveUpVotes: Int = 0,
+        giveUpRequired: Int = 1,
         allyCounts: Pair<Int, Int> = 0 to 0
     ): Dialog {
         val hp = baseDefense.hearthHp.roundToInt()
@@ -233,6 +236,18 @@ object BaseDashboardDialog {
                     .build())
             }
             addAll(listOf(depositBtn, coldBtn, recipeBtn, upgradeBtn, summonBtn, garageBtn))
+            if (onGiveUpVote != null && (session.phase == GamePhase.ACTIVE || session.phase == GamePhase.TRANSITIONING)) {
+                val label = if (giveUpRequired <= 1) "<red>試合終了（ロビーへ戻る）</red>"
+                else "<red>ゲーム終了投票 ($giveUpVotes/$giveUpRequired)</red>"
+                add(ActionButton.builder(mm.deserialize(label))
+                    .tooltip(mm.deserialize("<gray>参加者の過半数が賛成すると安全に試合を終了してロビーへ戻ります</gray>"))
+                    .width(DialogLayout.BUTTON_WIDTH_MEDIUM)
+                    .action(DialogAction.customClick(
+                        { _, audience -> (audience as? Player)?.let(onGiveUpVote) },
+                        DialogLayout.freshOptions()
+                    ))
+                    .build())
+            }
         }
         return Dialog.create { builder ->
             builder.empty()

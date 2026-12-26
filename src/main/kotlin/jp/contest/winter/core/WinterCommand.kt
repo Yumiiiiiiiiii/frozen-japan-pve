@@ -93,7 +93,8 @@ object WinterCommand {
         hearthVisualService: HearthVisualService,
         hearthTemplateManager: HearthTemplateManager,
         caveGenerator: CaveGeneratorService,
-        itemCatalog: ItemCatalog
+        itemCatalog: ItemCatalog,
+        lobbyVoteService: LobbyVoteService? = null
     ) {
         fun openItemCatalog(ctx: CommandContext<CommandSourceStack>): Int = runAsPlayer(ctx) { player ->
             itemCatalog.open(player)
@@ -133,8 +134,19 @@ object WinterCommand {
             )
             .then(
                 Commands.literal("result")
-                    .requires { it.sender.hasPermission(WinterPermissions.RESULT) }
                     .executes { ctx -> openDialogWith(ctx, dialogService::openLatestResult) }
+            )
+            .then(
+                Commands.literal("giveup")
+                    .executes { ctx ->
+                        val player = requirePlayer(ctx) ?: return@executes 0
+                        val vote = lobbyVoteService ?: run {
+                            player.sendMessage(miniMessage.deserialize("<gray>投票サービスが利用できません。</gray>"))
+                            return@executes 0
+                        }
+                        vote.handleGiveUpVote(player)
+                        Command.SINGLE_SUCCESS
+                    }
             )
             .then(
                 Commands.literal("start")
@@ -148,9 +160,14 @@ object WinterCommand {
                 Commands.literal("stop")
                     .requires { WinterPermissions.hasAdmin(it) }
                     .executes { ctx ->
-                        sessionImpl.stopSession()
-                        ctx.source.sender.sendMessage(miniMessage.deserialize("<yellow>セッションを停止し、状態をリセットしました。</yellow>"))
-                        Command.SINGLE_SUCCESS
+                        val blocked = sessionImpl.tryStopSession()
+                        if (blocked != null) {
+                            ctx.source.sender.sendMessage(miniMessage.deserialize("<yellow>$blocked</yellow>"))
+                            0
+                        } else {
+                            ctx.source.sender.sendMessage(miniMessage.deserialize("<yellow>セッションを停止し、状態をリセットしました。</yellow>"))
+                            Command.SINGLE_SUCCESS
+                        }
                     }
             )
             .then(
@@ -768,12 +785,10 @@ object WinterCommand {
             )
             .then(
                 Commands.literal("recipes")
-                    .requires { it.sender.hasPermission(WinterPermissions.UI) }
                     .executes { ctx -> openDialogWith(ctx) { dialogService.openRecipes(it) } }
             )
             .then(
                 Commands.literal("ui")
-                    .requires { it.sender.hasPermission(WinterPermissions.UI) }
                     .then(Commands.literal("height")
                         .then(Commands.argument("pixels", IntegerArgumentType.integer(240, 1080)).executes { ctx ->
                             openDialogWith(ctx) { dialogService.uiHeight(it, IntegerArgumentType.getInteger(ctx, "pixels")) }
@@ -902,7 +917,6 @@ object WinterCommand {
             )
             .then(
                 Commands.literal("lobby")
-                    .requires { it.sender.hasPermission(WinterPermissions.LOBBY) }
                     .executes { ctx -> openDialogWith(ctx) { dialogService.openLobby(it) } }
             )
             .then(
@@ -1347,7 +1361,11 @@ object WinterCommand {
         val session = services.session
         val sleep = session.getSleepStatus()
         val remainingText = session.remainingSeconds?.let { "${it}秒" } ?: "無制限"
-        val phaseText = if ((session as? SessionServiceImpl)?.isEmptyPaused == true) "EMPTY_PAUSED" else session.phase.name
+        val phaseText = when {
+            (session as? SessionServiceImpl)?.isRecovering == true -> "RECOVERING"
+            (session as? SessionServiceImpl)?.isEmptyPaused == true -> "EMPTY_PAUSED"
+            else -> session.phase.name
+        }
         val weapons = services.weaponRegistry.getAll().joinToString(", ") { it.weaponItemId.displayName }
 
         sender.sendMessage(

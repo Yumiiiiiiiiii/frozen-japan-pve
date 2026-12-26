@@ -82,6 +82,18 @@ class SessionServiceImpl(
     internal val stats = SessionStatsTracker()
     private val miningModes = SessionMiningModes()
     internal var onShowResult: ((Player, SessionResultSnapshot) -> Unit)? = null
+    internal var onResultPresented: (() -> Unit)? = null
+    internal var onLobbyEntered: (() -> Unit)? = null
+    internal var onSessionStartedVoteReset: (() -> Unit)? = null
+    internal var onParticipantLeftForVote: (() -> Unit)? = null
+    internal var onRemoveLobbyItems: ((Player) -> Unit)? = null
+    internal val recoveryLock = RecoveryLockCoordinator { baseDefenseService.rollback.isRecovering }
+    val isRecovering: Boolean
+        get() = recoveryLock.isRecovering
+    internal val lateSpectatorTracker = LateJoinSpectatorTracker()
+    val lateJoinSpectators: MutableSet<UUID>
+        get() = lateSpectatorTracker.lateJoinSpectators
+    private val lateJoinSpectatorKey = NamespacedKey(plugin, "late_join_spectator")
     private val resultLifecycle = ResultLifecycle { ticks, task ->
         val pending = Bukkit.getScheduler().runTaskLater(plugin, Runnable { task() }, ticks)
         pending::cancel
@@ -139,9 +151,29 @@ class SessionServiceImpl(
         participantTracker.isOnline(it.uniqueId)
     }
 
+    internal fun onlineTransitionPlayers(): List<Player> = Bukkit.getOnlinePlayers().filter {
+        participantTracker.isOnline(it.uniqueId) || it.uniqueId in lateJoinSpectators
+    }
+
     internal fun activeParticipants(): List<Player> = onlineParticipants().filter { it.gameMode != GameMode.SPECTATOR }
 
     internal fun activePlayerCount(): Int = activeParticipants().size.coerceAtLeast(1)
+
+    internal fun isPluginLateSpectator(player: Player): Boolean =
+        lateSpectatorTracker.isPluginSpectator(
+            player.uniqueId,
+            player.persistentDataContainer.has(lateJoinSpectatorKey, PersistentDataType.BYTE)
+        )
+
+    private fun markLateSpectator(player: Player) {
+        lateSpectatorTracker.markSpectator(player.uniqueId)
+        player.persistentDataContainer.set(lateJoinSpectatorKey, PersistentDataType.BYTE, 1.toByte())
+    }
+
+    private fun unmarkLateSpectator(player: Player) {
+        lateSpectatorTracker.unmark(player.uniqueId)
+        player.persistentDataContainer.remove(lateJoinSpectatorKey)
+    }
 
     override fun onEnable() {
         runtimeSettings = CoreRuntimeSettings.load(plugin)
@@ -201,8 +233,16 @@ class SessionServiceImpl(
         if (phase == GamePhase.ACTIVE || phase == GamePhase.TRANSITIONING) {
             return false
         }
+        recoveryLock.checkStartAllowed()?.let { lockMsg ->
+            broadcast("<yellow>$lockMsg</yellow>")
+            return false
+        }
         if (phase == GamePhase.CLEAR || phase == GamePhase.FAILED) {
             stopSession()
+            if (isRecovering) {
+                broadcast("<yellow>${RecoveryLockCoordinator.RECOVERY_LOCK_MESSAGE}</yellow>")
+                return false
+            }
         }
 
         if (setupInProgress?.invoke() == true) {
@@ -210,7 +250,7 @@ class SessionServiceImpl(
             return false
         }
         if (recoverBeforeStart?.invoke() == false) {
-            broadcast("<red>前回のブロック復旧が完了していません。サーバーログを確認してください。</red>")
+            broadcast("<yellow>${RecoveryLockCoordinator.RECOVERY_LOCK_MESSAGE}</yellow>")
             return false
         }
         val missing = SeasonStage.entries.firstOrNull { mapStageService.mapper[it].shifted && mapStageService.getDedicatedWorld(it) == null }
@@ -218,7 +258,19 @@ class SessionServiceImpl(
             broadcast("<red>${missing.displayName}の配置先ワールドが未ロードです。</red>")
             return false
         }
+
+        // プラグイン起因の観戦者が残っていた場合は先に戻してから参加判定
+        restoreLateJoinSpectators()
+        val eligiblePlayers = Bukkit.getOnlinePlayers().filter {
+            SessionParticipationPolicy.isEligibleForStart(it.gameMode)
+        }
+        if (eligiblePlayers.isEmpty()) {
+            broadcast("<red>参加対象（サバイバル／アドベンチャー）のプレイヤーがいないため、ゲームを開始できません。</red>")
+            return false
+        }
+
         beforeSessionStart?.invoke()
+        onSessionStartedVoteReset?.invoke()
         resultLifecycle.cancelPresentation()
         resultReady = false
         resultShown.clear()
@@ -234,12 +286,11 @@ class SessionServiceImpl(
         participantTracker.clear()
         waitingForResume.clear()
 
-        val onlinePlayers = Bukkit.getOnlinePlayers().toList()
-        stats.start(sessionId, selectedPreset, activePresetEntry, onlinePlayers.associate { it.uniqueId to it.name })
-        onlinePlayers.forEach { player ->
+        stats.start(sessionId, selectedPreset, activePresetEntry, eligiblePlayers.associate { it.uniqueId to it.name })
+        eligiblePlayers.forEach { player ->
             participantTracker.arrive(player.uniqueId, currentStage)
             markParticipant(player)
-            temperatureService.resetPlayerState(player.uniqueId)
+            resetPlayerForMatch(player)
             hudService.attachPlayer(player)
         }
 
@@ -260,23 +311,50 @@ class SessionServiceImpl(
             onSessionStarted?.invoke(startWorld, sessionId)
             plugin.logger.info("[SessionService] 破壊可能ブロック登録数: $scannedCount")
 
-            onlinePlayers.forEachIndexed { index, player ->
-                val spawns = config.mapAnchors.playerSpawns
-                val spawn = if (spawns.isEmpty()) baseDefenseService.hearthRegion.safeRespawnPoint() else spawns[index % spawns.size]
-                if (player.world != startWorld || SeasonStage.entries.any { mapStageService.mapper[it].shifted }) {
-                    player.teleport(spawn.toLocation(startWorld))
+            val spawns = config.mapAnchors.playerSpawns
+            val hearthCenter = baseDefenseService.hearthRegion.center()
+            val safeFallback = baseDefenseService.hearthRegion.safeRespawnPoint()
+            eligiblePlayers.forEachIndexed { index, player ->
+                val rawSpawn = if (spawns.isEmpty()) safeFallback else spawns[index % spawns.size]
+                val distFromHearth = kotlin.math.hypot(rawSpawn.x - hearthCenter.x, rawSpawn.z - hearthCenter.z)
+                val chosenSpawn = if (distFromHearth <= 64.0) {
+                    rawSpawn
+                } else {
+                    spawns.firstOrNull { kotlin.math.hypot(it.x - hearthCenter.x, it.z - hearthCenter.z) <= 64.0 }
+                        ?: safeFallback
                 }
+                val targetLoc = resolveSafeLandingLocation(chosenSpawn.toLocation(startWorld))
+                player.closeDialog()
+                if (player.isInsideVehicle) player.leaveVehicle()
+                player.fallDistance = 0f
+                player.velocity = org.bukkit.util.Vector(0.0, 0.0, 0.0)
+                player.teleport(targetLoc)
+                player.fallDistance = 0f
+                player.noDamageTicks = maxOf(player.noDamageTicks, 60)
                 syncMiningMode(player)
             }
         }
 
         baseDefenseService.startAutoRepairTask()
-        onlinePlayers.forEach(::grantStarterKit)
+        eligiblePlayers.forEach { player ->
+            onRemoveLobbyItems?.invoke(player)
+            grantStarterKit(player)
+        }
         combatService.startStageSpawning(SeasonStage.SHIWASU, activePlayerCount())
         startTickScheduler()
 
         broadcast("<gold><bold>[極寒ニッポン防衛記]</bold></gold> <yellow>${currentStage.displayName}</yellow> が開始されました！（プリセット: ${selectedPreset.displayName}）")
         return true
+    }
+
+    /**
+     * 操作ロックを確認した上でセッションを停止する（/winter stop・投票帰還用）。
+     * 修復中であればロックメッセージを返し、停止・中断を行わない。
+     */
+    fun tryStopSession(): String? {
+        recoveryLock.checkStopAllowed()?.let { return it }
+        stopSession(respawnLobbyStations = true)
+        return null
     }
 
     fun stopSession(respawnLobbyStations: Boolean = true) {
@@ -307,9 +385,11 @@ class SessionServiceImpl(
         hudService.clearAll()
         mapStageService.stopCherryParticles()
         mapStageService.clearAllWorldsWeather()
-        mapStageService.releaseAllForceLoadedChunks()
+        mapStageService.releaseTransientForceLoadedChunks()
 
-        val returningParticipants = participantIds
+        val returningParticipants = LinkedHashSet(participantIds)
+        val restoredSpectators = restoreLateJoinSpectators()
+        returningParticipants.addAll(restoredSpectators)
         if (respawnLobbyStations) onlineParticipants().forEach { it.persistentDataContainer.remove(participantSessionKey) }
         participantTracker.clear()
         waitingForResume.clear()
@@ -322,6 +402,7 @@ class SessionServiceImpl(
         sessionId = newSessionId()
         onEmptyPauseChanged(false)
         if (!respawnLobbyStations) return
+        onLobbyEntered?.invoke()
         resetAllPlayersVitals()
         mapStageService.getWorld(SeasonStage.SHIWASU)?.let { lobbyWorld ->
             returnPlayersToLobby(lobbyWorld, returningParticipants)
@@ -330,7 +411,29 @@ class SessionServiceImpl(
     }
 
     /**
+     * プラグイン側が第3節以降の途中参加で SPECTATOR にしたプレイヤーのみ SURVIVAL へ戻す。
+     * 元から SPECTATOR / CREATIVE だった管理者は戻さない。
+     */
+    private fun restoreLateJoinSpectators(): Set<UUID> {
+        val online = Bukkit.getOnlinePlayers()
+        val modes = online.associate { it.uniqueId to it.gameMode }
+        val pdcFlagged = online
+            .filter { it.persistentDataContainer.has(lateJoinSpectatorKey, PersistentDataType.BYTE) }
+            .mapTo(linkedSetOf()) { it.uniqueId }
+        val restored = lateSpectatorTracker.consumeRestorablePlayers(modes, pdcFlagged)
+        for (id in restored) {
+            val player = Bukkit.getPlayer(id) ?: continue
+            player.persistentDataContainer.remove(lateJoinSpectatorKey)
+            if (player.gameMode == GameMode.SPECTATOR) {
+                player.gameMode = GameMode.SURVIVAL
+            }
+        }
+        return restored
+    }
+
+    /**
      * 参加者と第2・第3節・立春ワールドに残っているプレイヤーをロビーの待機所へ戻す。
+     * CREATIVE / 元からの SPECTATOR 管理者はテレポートしない。
      */
     private fun returnPlayersToLobby(lobbyWorld: World, returningParticipants: Set<UUID>) {
         val stageWorldNames = SeasonStage.entries
@@ -338,6 +441,7 @@ class SessionServiceImpl(
             .toSet()
         val lobbyLoc = config.mapAnchors.lobbySpawn.toLocation(lobbyWorld)
         for (player in Bukkit.getOnlinePlayers()) {
+            if (player.gameMode == GameMode.CREATIVE || player.gameMode == GameMode.SPECTATOR) continue
             if (player.uniqueId !in returningParticipants && (player.world == lobbyWorld || player.world.name !in stageWorldNames)) continue
             if (player.isInsideVehicle) player.leaveVehicle()
             player.teleport(lobbyLoc)
@@ -367,13 +471,17 @@ class SessionServiceImpl(
         finishSessionScene(resultPhase, currentStage, cleanup = {
             try {
                 onSessionEnded?.invoke(resultPhase)
-                displayFacade.cleanupSessionEntities(sessionId)
+                if (resultPhase == GamePhase.FAILED) {
+                    (displayFacade as? jp.contest.winter.display.DefaultDisplayFacade)?.clearCombatDisplays(sessionId)
+                } else {
+                    displayFacade.cleanupSessionEntities(sessionId)
+                }
             } finally {
                 sessionDrops?.cleanup()
             }
         }, showSpring = {
             mapStageService.getWorld(currentStage)?.let { onSpringStationsRespawn?.invoke(it, sessionId) }
-        }, releaseChunks = mapStageService::releaseAllForceLoadedChunks)
+        }, releaseChunks = mapStageService::releaseTransientForceLoadedChunks)
         resetAllPlayersVitals()
         sleepController?.updateFutonDisplaysIfDirty()
         stopTickScheduler()
@@ -382,6 +490,7 @@ class SessionServiceImpl(
                 showResultTitle(result)
             }, show = {
                 resultReady = true
+                onResultPresented?.invoke()
                 for (player in result.players.mapNotNull { Bukkit.getPlayer(it.id) }) {
                     showResultOnce(player, result)
                 }
@@ -442,7 +551,10 @@ class SessionServiceImpl(
     }
 
     override fun resetToLobby() {
-        stopSession()
+        val blocked = tryStopSession()
+        if (blocked != null) {
+            broadcast("<yellow>$blocked</yellow>")
+        }
     }
 
     override fun getParticipants(): Set<UUID> = participantIds
@@ -603,25 +715,86 @@ class SessionServiceImpl(
             player.persistentDataContainer.remove(participantSessionKey)
         }
 
-        when {
-            isEmptyPaused && !participantTracker.isRegistered(id) -> {
-                waitingForResume.add(id)
-                player.sendMessage(Component.text("参加者の復帰を待っています。"))
+        val isRegistered = participantTracker.isRegistered(id)
+        val isLateSpec = isPluginLateSpectator(player)
+        val decision = SessionParticipationPolicy.decideMidSessionJoin(
+            phase = phase,
+            stage = currentStage,
+            gameMode = player.gameMode,
+            isRegisteredParticipant = isRegistered,
+            isPluginLateSpectator = isLateSpec
+        )
+
+        when (decision) {
+            MidSessionJoinDecision.IgnoreExcluded -> return
+            MidSessionJoinDecision.JoinAsLateSpectator -> {
+                if (phase == GamePhase.CLEAR) joinSpringAsSpectator(player)
+                else joinLateSpectator(player)
             }
-            playing -> joinBattle(player)
-            phase == GamePhase.CLEAR -> joinSpring(player)
-            else -> {
-                if (phase == GamePhase.FAILED && participantTracker.isRegistered(id)) participantTracker.arrive(id, currentStage)
-                resetPlayerVitals(player)
-                if (previousMatch && (phase == GamePhase.LOBBY || phase == GamePhase.FAILED)) {
-                    val lobby = mapStageService.getWorld(SeasonStage.SHIWASU)
-                    joinAt(player, lobby?.let { config.mapAnchors.lobbySpawn.toLocation(it) }, sessionId) {
-                        if (resultReady && participantTracker.isRegistered(id)) stats.latest?.let { showResultOnce(player, it) }
+            is MidSessionJoinDecision.JoinLobby -> {
+                if (decision.restoreFromLateSpectator) {
+                    unmarkLateSpectator(player)
+                    if (player.gameMode == GameMode.SPECTATOR) {
+                        player.gameMode = GameMode.SURVIVAL
                     }
-                } else if (resultReady && participantTracker.isRegistered(id)) {
-                    stats.latest?.let { showResultOnce(player, it) }
+                    resetPlayerVitals(player)
+                    val lobby = mapStageService.getWorld(SeasonStage.SHIWASU)
+                    joinAt(player, lobby?.let { config.mapAnchors.lobbySpawn.toLocation(it) }, sessionId) {}
+                } else {
+                    resetPlayerVitals(player)
+                    if (previousMatch) {
+                        val lobby = mapStageService.getWorld(SeasonStage.SHIWASU)
+                        joinAt(player, lobby?.let { config.mapAnchors.lobbySpawn.toLocation(it) }, sessionId) {}
+                    }
                 }
             }
+            MidSessionJoinDecision.JoinAsNewParticipant -> {
+                if (isEmptyPaused) {
+                    waitingForResume.add(id)
+                    player.sendMessage(Component.text("参加者の復帰を待っています。"))
+                } else {
+                    joinBattle(player)
+                }
+            }
+            MidSessionJoinDecision.ReconnectParticipant -> when {
+                phase == GamePhase.CLEAR -> joinSpring(player)
+                phase == GamePhase.FAILED -> {
+                    participantTracker.arrive(id, currentStage)
+                    resetPlayerVitals(player)
+                    if (previousMatch) {
+                        val lobby = mapStageService.getWorld(SeasonStage.SHIWASU)
+                        joinAt(player, lobby?.let { config.mapAnchors.lobbySpawn.toLocation(it) }, sessionId) {
+                            if (resultReady) stats.latest?.let { showResultOnce(player, it) }
+                        }
+                    } else if (resultReady) {
+                        stats.latest?.let { showResultOnce(player, it) }
+                    }
+                }
+                else -> joinBattle(player)
+            }
+        }
+    }
+
+    private fun joinLateSpectator(player: Player) {
+        markLateSpectator(player)
+        player.gameMode = GameMode.SPECTATOR
+        val base = safeStageBase()
+        joinAt(player, base, sessionId) {
+            player.sendMessage(
+                mm.deserialize("<aqua>[観戦モード]</aqua> <white>${SessionParticipationPolicy.LATE_JOIN_SPECTATOR_MESSAGE}</white>")
+            )
+            hudService.attachPlayer(player)
+        }
+    }
+
+    private fun joinSpringAsSpectator(player: Player) {
+        markLateSpectator(player)
+        player.gameMode = GameMode.SPECTATOR
+        joinAt(player, safeStageBase(), sessionId) {
+            player.sendMessage(
+                mm.deserialize("<aqua>[観戦モード]</aqua> <white>${SessionParticipationPolicy.LATE_JOIN_SPECTATOR_MESSAGE}</white>")
+            )
+            hudService.attachPlayer(player)
         }
     }
 
@@ -637,11 +810,11 @@ class SessionServiceImpl(
     private fun joinBattle(player: Player) {
         val id = player.uniqueId
         val arrival = participantTracker.arrive(id, currentStage) ?: return
+        unmarkLateSpectator(player)
         markParticipant(player)
         stats.registerParticipant(id, player.name)
         if (!arrival.reconnecting) {
-            temperatureService.resetPlayerState(id)
-            resetPlayerVitals(player)
+            resetPlayerForMatch(player)
         }
         if (arrival.recoveryPenalty && !player.isDead) {
             val maxHealth = player.getAttribute(Attribute.MAX_HEALTH)?.value ?: 20.0
@@ -656,6 +829,7 @@ class SessionServiceImpl(
         joinAt(player, base.takeIf { needsBase }, joiningSession) {
             if (phase == GamePhase.ACTIVE || phase == GamePhase.TRANSITIONING) {
                 syncMiningMode(player)
+                if (!arrival.reconnecting) onRemoveLobbyItems?.invoke(player)
                 grantStarterKit(player)
                 hudService.attachPlayer(player)
                 val message = if (arrival.reconnecting) " が戦線に復帰した！" else " が拠点に合流した！"
@@ -670,11 +844,63 @@ class SessionServiceImpl(
             val waiting = waitingForResume.mapNotNull { Bukkit.getPlayer(it) }
             waitingForResume.clear()
             when (phase) {
-                GamePhase.ACTIVE, GamePhase.TRANSITIONING -> waiting.forEach(::joinBattle)
-                GamePhase.CLEAR -> waiting.forEach(::joinSpring)
+                GamePhase.ACTIVE, GamePhase.TRANSITIONING -> waiting.forEach { wp ->
+                    if (SessionParticipationPolicy.allowsMidSessionCombatJoin(currentStage)) joinBattle(wp)
+                    else joinLateSpectator(wp)
+                }
+                GamePhase.CLEAR -> waiting.forEach(::joinSpringAsSpectator)
                 else -> Unit
             }
         }
+    }
+
+    private fun resolveSafeLandingLocation(raw: Location): Location {
+        val world = raw.world ?: return raw
+        val x = raw.blockX
+        val z = raw.blockZ
+        if (!world.isChunkLoaded(x shr 4, z shr 4)) {
+            world.getChunkAt(x shr 4, z shr 4)
+        }
+        val minY = world.minHeight + 1
+        val maxY = world.maxHeight - 2
+        val baseY = raw.blockY.coerceIn(minY, maxY)
+
+        fun isStandable(y: Int): Boolean {
+            if (y !in minY..maxY) return false
+            val feet = world.getBlockAt(x, y, z)
+            val head = world.getBlockAt(x, y + 1, z)
+            val floor = world.getBlockAt(x, y - 1, z)
+            return floor.type.isSolid &&
+                floor.type !in unsafeReturnBlocks &&
+                feet.isPassable && !feet.isLiquid && feet.type !in unsafeReturnBlocks &&
+                head.isPassable && !head.isLiquid && head.type !in unsafeReturnBlocks
+        }
+
+        if (isStandable(baseY)) return raw
+        for (dy in 1..4) {
+            if (isStandable(baseY + dy)) return Location(world, raw.x, (baseY + dy).toDouble(), raw.z, raw.yaw, raw.pitch)
+        }
+        for (dy in 1..32) {
+            if (isStandable(baseY - dy)) return Location(world, raw.x, (baseY - dy).toDouble(), raw.z, raw.yaw, raw.pitch)
+        }
+        val highestY = world.getHighestBlockYAt(x, z) + 1
+        if (isStandable(highestY)) return Location(world, raw.x, highestY.toDouble(), raw.z, raw.yaw, raw.pitch)
+        return raw
+    }
+
+    private fun resetPlayerForMatch(player: Player) {
+        if (player.isInsideVehicle) player.leaveVehicle()
+        player.gameMode = GameMode.SURVIVAL
+        player.inventory.clear()
+        player.inventory.armorContents = arrayOfNulls(4)
+        player.inventory.setItemInOffHand(null)
+        player.setItemOnCursor(null)
+        player.activePotionEffects.forEach { player.removePotionEffect(it.type) }
+        player.fireTicks = 0
+        player.freezeTicks = 0
+        temperatureService.resetPlayerState(player.uniqueId)
+        temperatureService.setBodyTemperature(player.uniqueId, 100.0)
+        resetPlayerVitals(player)
     }
 
     private fun grantStarterKit(player: Player) {
@@ -698,6 +924,7 @@ class SessionServiceImpl(
             if (phase == GamePhase.ACTIVE || phase == GamePhase.TRANSITIONING) {
                 participantToast("${player.name} が一時離脱した")
                 checkDeparture()
+                onParticipantLeftForVote?.invoke()
             }
         }
         applyMiningMode(player, false)
@@ -755,8 +982,14 @@ class SessionServiceImpl(
                 joinAt(player, safeStageBase(), expectedSession, complete)
                 return
             }
-            if (!player.teleport(destination)) {
+            val safeDest = resolveSafeLandingLocation(destination)
+            player.fallDistance = 0f
+            player.velocity = org.bukkit.util.Vector(0.0, 0.0, 0.0)
+            if (!player.teleport(safeDest)) {
                 plugin.logger.warning("参加者 ${player.name} を合流地点へ移動できませんでした。")
+            } else {
+                player.fallDistance = 0f
+                player.noDamageTicks = maxOf(player.noDamageTicks, 60)
             }
             complete()
         }
@@ -880,7 +1113,9 @@ class SessionServiceImpl(
     }
 
     private fun resetAllPlayersVitals() {
-        Bukkit.getOnlinePlayers().forEach(::resetPlayerVitals)
+        Bukkit.getOnlinePlayers()
+            .filter { it.gameMode != GameMode.CREATIVE && it.gameMode != GameMode.SPECTATOR }
+            .forEach(::resetPlayerVitals)
     }
 
     private fun newSessionId(): String = "session-${UUID.randomUUID().toString().take(8)}"

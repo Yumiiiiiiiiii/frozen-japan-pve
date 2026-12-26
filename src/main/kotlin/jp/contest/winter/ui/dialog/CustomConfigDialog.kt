@@ -25,7 +25,8 @@ object CustomConfigDialog {
         gateEnabled: Boolean,
         draft: PresetEntry?,
         onToggleGate: (Player, PresetEntry) -> Unit,
-        onBackToLobby: (Player) -> Unit
+        onBackToLobby: (Player) -> Unit,
+        onApplyCustom: (Player, PresetEntry) -> Unit = { _, entry -> session.applyCustomSettings(entry) }
     ): Dialog {
         val current = draft ?: session.activePresetEntry
 
@@ -77,16 +78,15 @@ object CustomConfigDialog {
                         val shogatsuMin = view.getFloat("shogatsu_min")?.roundToInt() ?: (current.shogatsuSeconds / 60)
                         val coldMult = view.getFloat("cold_mult")?.toDouble() ?: current.coldSeverityMultiplier
 
-                        session.applyCustomSettings(
-                            PresetEntry(
-                                shiwasuSeconds = (shiwasuMin * 60).coerceAtLeast(120),
-                                shogatsuSeconds = (shogatsuMin * 60).coerceAtLeast(120),
-                                raidGraceSeconds = current.raidGraceSeconds,
-                                hearthMaxHp = current.hearthMaxHp,
-                                fuelDecayMultiplier = current.fuelDecayMultiplier,
-                                coldSeverityMultiplier = coldMult.coerceIn(0.5, 2.0)
-                            )
+                        val customEntry = PresetEntry(
+                            shiwasuSeconds = (shiwasuMin * 60).coerceAtLeast(120),
+                            shogatsuSeconds = (shogatsuMin * 60).coerceAtLeast(120),
+                            raidGraceSeconds = current.raidGraceSeconds,
+                            hearthMaxHp = current.hearthMaxHp,
+                            fuelDecayMultiplier = current.fuelDecayMultiplier,
+                            coldSeverityMultiplier = coldMult.coerceIn(0.5, 2.0)
                         )
+                        onApplyCustom(player, customEntry)
                         player.sendMessage(
                             mm.deserialize(
                                 "<#FFAB76>[カスタム]</#FFAB76> 師走:${shiwasuMin}分 / 正月:${shogatsuMin}分 / 寒さ:${"%.1f".format(coldMult)}倍"

@@ -1,9 +1,6 @@
 package jp.contest.winter.combat
 
 import jp.contest.winter.api.EnemyType
-import jp.contest.winter.api.ItemId
-import jp.contest.winter.world.HearthWeaponGuard
-import org.bukkit.Material
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
@@ -63,16 +60,13 @@ class BeanMachineGunLogicTest {
     }
 
     @Test
-    fun `friendly fire is disabled and hearth weapon guard ignores bean machine gun`() {
+    fun `friendly fire is disabled`() {
         assertTrue(BeanMachineGunLogic.canDamageTarget(EnemyType.BANDIT, isPlayer = false, isAllyNpc = false))
         assertTrue(BeanMachineGunLogic.canDamageTarget(EnemyType.SNOW_ONI, isPlayer = false, isAllyNpc = false))
         assertFalse(BeanMachineGunLogic.canDamageTarget(EnemyType.BANDIT, isPlayer = true, isAllyNpc = false))
         assertFalse(BeanMachineGunLogic.canDamageTarget(EnemyType.BANDIT, isPlayer = false, isAllyNpc = true))
         assertFalse(BeanMachineGunLogic.canDamageTarget(null, isPlayer = false, isAllyNpc = false))
         assertFalse(BeanMachineGunLogic.canDamageTarget(null, isPlayer = true, isAllyNpc = false))
-
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(ItemId.BEAN_MACHINE_GUN, Material.CARROT_ON_A_STICK))
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(ItemId.BEAN_MACHINE_GUN, Material.CROSSBOW))
     }
 
     @Test

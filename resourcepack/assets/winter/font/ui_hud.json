@@ -1759,7 +1759,7 @@
       "type": "bitmap",
       "file": "winter:ui/generated/hud_zone_base_town_0.png",
       "height": 11,
-      "ascent": 9,
+      "ascent": 7,
       "chars": [
         "\uee3f"
       ]
@@ -1786,7 +1786,7 @@
       "type": "bitmap",
       "file": "winter:ui/generated/hud_zone_mountain_0.png",
       "height": 11,
-      "ascent": 9,
+      "ascent": 7,
       "chars": [
         "\uee42"
       ]
@@ -1813,7 +1813,7 @@
       "type": "bitmap",
       "file": "winter:ui/generated/hud_zone_bridge_river_0.png",
       "height": 11,
-      "ascent": 9,
+      "ascent": 7,
       "chars": [
         "\uee45"
       ]
@@ -1840,7 +1840,7 @@
       "type": "bitmap",
       "file": "winter:ui/generated/hud_zone_city_0.png",
       "height": 11,
-      "ascent": 9,
+      "ascent": 7,
       "chars": [
         "\uee48"
       ]
@@ -1867,7 +1867,7 @@
       "type": "bitmap",
       "file": "winter:ui/generated/hud_zone_field_0.png",
       "height": 11,
-      "ascent": 9,
+      "ascent": 7,
       "chars": [
         "\uee4b"
       ]
@@ -1894,7 +1894,7 @@
       "type": "bitmap",
       "file": "winter:ui/generated/hud_zone_cave_0.png",
       "height": 11,
-      "ascent": 9,
+      "ascent": 7,
       "chars": [
         "\uf7ff"
       ]

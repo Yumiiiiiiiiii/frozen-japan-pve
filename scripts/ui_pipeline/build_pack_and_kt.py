@@ -273,6 +273,34 @@ internal val screens = listOf(""" % TILE]
                 dict(type="reference", id="minecraft:include/default"),
                 dict(type="reference", id="minecraft:default"),
             ]
+            # トップバー右側の時間・温度用の上下中央揃えフォント（ascent=5）。
+            fonts["top_text"] = [
+                dict(type="bitmap", file="winter:ui/generated/celsius.png", height=8, ascent=5, chars=["℃"]),
+                dict(type="space", advances={" ": 4, "　": 9}),
+            ]
+            from PIL import ImageFont
+            from actionbar import ROUNDED_FONT
+            top_font = ImageFont.truetype(ROUNDED_FONT, 9 * SCALE)
+            top_groups = [(2, ":"), (6, "-0123456789"), (8, "∞"), (9, "ボス戦春の朝")]
+            for t_idx, (advance, chars) in enumerate(top_groups):
+                cell_w = (advance - 1) * SCALE
+                atlas = Image.new("RGBA", (cell_w * len(chars), 8 * SCALE))
+                for c_i, ch in enumerate(chars):
+                    left, top, right, bottom = top_font.getbbox(ch, anchor="ls")
+                    glyph = Image.new("RGBA", (right - left, bottom - top))
+                    ImageDraw.Draw(glyph).text((-left, -top), ch, font=top_font, anchor="ls", fill="white")
+                    if glyph.width > cell_w:
+                        glyph = glyph.resize((cell_w, glyph.height), Image.Resampling.LANCZOS)
+                    cell = Image.new("RGBA", (cell_w, atlas.height))
+                    cell.paste(glyph, ((cell_w - glyph.width) // 2, min(7 * SCALE + top, cell.height - glyph.height)))
+                    if cell.getchannel("A").getbbox()[2] < cell_w:
+                        cell.putpixel((cell_w - 1, 0), (255, 255, 255, 1))
+                    atlas.paste(cell, (c_i * cell_w, 0))
+                fonts["top_text"].append(provider(f"top_text_{t_idx}", atlas, 8, 5, chars))
+            fonts["top_text"].extend([
+                dict(type="reference", id="minecraft:include/default"),
+                dict(type="reference", id="minecraft:default"),
+            ])
             continue
         strips = parts.setdefault(name, [])
         index = len(strips)

@@ -211,6 +211,14 @@ class BeanMachineGunHandler(
         if (PropModels.enabled) PropModels.item("bean_shot") else skillService.createItem(ItemId.ROASTED_BEANS, 1)
     }
 
+    internal fun canFirePrimary(player: Player): Boolean =
+        !sessionService.springDisplay && !player.isDead &&
+            !temperatureService.isFrozen(player.uniqueId) && !sessionService.isSleeping(player.uniqueId) &&
+            checkAmmo(player) != AmmoCheckResult.OUT_OF_AMMO
+
+    private fun checkAmmo(player: Player): AmmoCheckResult =
+        CombatLogic.decideAmmoCheck(player.gameMode == GameMode.CREATIVE, skillService.countItem(player, ItemId.ROASTED_BEANS))
+
     override fun onPrimaryUse(player: Player, itemStack: ItemStack): Boolean {
         if (sessionService.springDisplay) return true
         val id = player.uniqueId
@@ -219,8 +227,7 @@ class BeanMachineGunHandler(
             return true
         }
 
-        val ammoCount = skillService.countItem(player, ItemId.ROASTED_BEANS)
-        val check = CombatLogic.decideAmmoCheck(player.gameMode == GameMode.CREATIVE, ammoCount)
+        val check = checkAmmo(player)
         if (check == AmmoCheckResult.OUT_OF_AMMO) {
             burstTracker.stop(id)
             handleDryFire(player)
@@ -280,8 +287,7 @@ class BeanMachineGunHandler(
 
     private fun fireSingleBean(player: Player) {
         val id = player.uniqueId
-        val ammoCount = skillService.countItem(player, ItemId.ROASTED_BEANS)
-        val check = CombatLogic.decideAmmoCheck(player.gameMode == GameMode.CREATIVE, ammoCount)
+        val check = checkAmmo(player)
         if (check == AmmoCheckResult.OUT_OF_AMMO) {
             burstTracker.stop(id)
             handleDryFire(player)

@@ -17,6 +17,20 @@ internal data class WorldBlock(val world: UUID, val pos: BlockPos) {
     constructor(block: Block) : this(block.world.uid, BlockPos(block.x, block.y, block.z))
 }
 
+/** ブロック復元の進捗スナップショット。 */
+data class RecoveryProgress(
+    val restoredBlocks: Int,
+    val totalBlocks: Int,
+    val preparing: Boolean = false
+) {
+    val percent: Int
+        get() = when {
+            preparing || totalBlocks <= 0 -> 0
+            restoredBlocks >= totalBlocks -> 99
+            else -> ((restoredBlocks * 100) / totalBlocks).coerceIn(0, 99)
+        }
+}
+
 /** 変更前の状態を座標ごとに一度だけ永続化する。暗転では記録を閉じない。 */
 class WorldBlockRollbackService internal constructor(
     private val journal: BlockRollbackJournal,
@@ -32,10 +46,25 @@ class WorldBlockRollbackService internal constructor(
         private set
     private var recovery: Recovery? = null
 
+    val isRecovering: Boolean
+        get() = recovery != null
+
+    var onRecoveryCompleted: ((restoredCount: Int) -> Unit)? = null
+
+    fun recoveryProgress(): RecoveryProgress? {
+        val work = recovery ?: return null
+        return when {
+            work.blocks == null -> RecoveryProgress(0, 0, preparing = true)
+            work.deletion != null -> RecoveryProgress(work.count, work.count, preparing = false)
+            else -> RecoveryProgress(work.restored, work.count, preparing = false)
+        }
+    }
+
     private class Recovery(val loading: CompletableFuture<RecoveryRecords>) {
         var blocks: Iterator<Map.Entry<WorldBlock, BlockSnapshot>>? = null
         var waiting: Map.Entry<WorldBlock, BlockSnapshot>? = null
         var count = 0
+        var restored = 0
         var deletion: CompletableFuture<Unit>? = null
     }
 
@@ -112,7 +141,10 @@ class WorldBlockRollbackService internal constructor(
                 check(missing.isEmpty()) { "復元対象のワールドが未ロードです $missing" }
                 work.blocks = records.blocks.iterator()
                 work.count = records.blocks.size
-                if (work.count > 0) onRestoreStart()
+                if (work.count > 0) {
+                    storage.prepareChunks(records.blocks.keys)
+                    onRestoreStart()
+                }
             }
             val blocks = checkNotNull(work.blocks)
             if (work.waiting != null || blocks.hasNext()) {
@@ -129,25 +161,30 @@ class WorldBlockRollbackService internal constructor(
                     val live = liveTiles[key]
                     if (live == null) storage.restore(key, snapshot)
                     else check(live.update(true, false)) { "ブロックエンティティ復元失敗 $key" }
+                    work.restored++
                 }
                 return null
             }
             work.deletion = journal.complete()
             return null
         } catch (e: Exception) {
+            storage.releaseChunks()
             recovery = null
             throw if (e is CompletionException) e.cause ?: e else e
         }
     }
 
-    private fun completeRecovery(count: Int): Int {
+    internal fun completeRecovery(count: Int): Int {
+        storage.releaseChunks()
         liveTiles.clear()
         recovery = null
         pendingRecovery = false
+        onRecoveryCompleted?.invoke(count)
         return count
     }
 
     internal fun shutdown() {
+        storage.releaseChunks()
         finish()
         journal.close()
     }
