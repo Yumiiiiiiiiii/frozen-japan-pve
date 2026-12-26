@@ -32,6 +32,7 @@ class SpawnVisualizer(
     private val available: () -> Boolean
 ) {
     private class Preview(val world: UUID, var remaining: Int) {
+        var placement: jp.contest.winter.world.StagePlacement? = null
         val labels = mutableMapOf<Pair<PointKind, Int>, TextDisplay>()
         fun clear() {
             labels.values.forEach { it.remove() }
@@ -93,14 +94,22 @@ class SpawnVisualizer(
 
     private fun render(player: Player, preview: Preview) {
         val world = player.world
+        val placement = manager.at(player.location)
+        if (preview.placement != placement) preview.clear()
+        preview.placement = placement
         preview.labels.values.removeIf { !it.isValid }
-        renderRegionOutline(player, manager.hearthRegion.toBoundingBox3i(), Color.ORANGE, 0.5)
-        manager.cave?.takeIf { world.uid in it.worlds }?.let {
-            renderRegionOutline(player, it.bounds, Color.AQUA, 1.5)
+        renderRegionOutline(player, placement.shift(manager.hearthRegion.toBoundingBox3i()), Color.ORANGE, 0.5)
+        manager.caveArea?.takeIf { area ->
+            area.appliesTo(world.uid) && manager.cave?.let { placement.caveKey(world.uid) in it.placements } != false
+        }?.let { area ->
+            renderRegionOutline(player, placement.shift(area.bounds), Color.AQUA, 1.5)
+            listOfNotNull(area.entrance, area.core).forEach {
+                player.spawnParticle(Particle.END_ROD, placement.shift(it).toLocation(world), 5, 0.2, 0.5, 0.2, 0.0)
+            }
         }
         for (kind in PointKind.entries.filter { it != PointKind.FUTON }) {
             manager.points(kind).forEachIndexed { index, point ->
-                val loc = point.toLocation(world)
+                val loc = placement.shift(point).toLocation(world)
                 if (!world.isChunkLoaded(loc.blockX shr 4, loc.blockZ shr 4)) return@forEachIndexed
                 val reason = if (kind.isEnemySpawn) {
                     manager.spawns.exclusion(point, manager.currentConfig.mapAnchors, manager.hearthRegion)
@@ -114,7 +123,7 @@ class SpawnVisualizer(
                         bandit -> NamedTextColor.GOLD
                         else -> NamedTextColor.LIGHT_PURPLE
                     }
-                    var text = Component.text("[${kind.label} #${index + 1}] ${point.coordinates()}", color)
+                    var text = Component.text("[${kind.label} #${index + 1}] ${placement.shift(point).coordinates()}", color)
                     if (reason != null) text = text.append(Component.text("\n⚠ $reason（スポーン除外）", NamedTextColor.RED))
                     preview.labels[key] = world.spawn(loc.clone().add(0.0, if (bandit) 4.6 else 5.2, 0.0), TextDisplay::class.java) {
                         it.markPreview(player.uniqueId)

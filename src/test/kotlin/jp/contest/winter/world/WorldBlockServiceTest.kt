@@ -57,6 +57,28 @@ class WorldBlockServiceTest {
     @AfterEach
     fun closeJournals() = games.forEach { it.shutdown() }
 
+    @Test
+    fun restoresAllStageChangesInOneWorld() {
+        val game = service()
+        game.awaitRecovery()
+        val id = UUID.randomUUID()
+        game.include(id)
+        val expected = mutableMapOf<WorldBlock, String>()
+        for (stage in 0..3) {
+            val placement = StagePlacement("winter", stage * 1000)
+            for ((index, change) in listOf("破壊", "設置", "除雪", "採取", "積雪").withIndex()) {
+                val key = WorldBlock(id, placement.shift(BlockPos(-3, 65, index)))
+                expected[key] = "$stage-$index"
+                game.remember(key) { BlockSnapshot(expected.getValue(key)) }
+                blocks[key] = change
+                game.remember(key) { error("初回状態の上書き") }
+            }
+        }
+        game.finishAndRecover()
+        assertEquals(20, blocks.size)
+        assertEquals(expected, blocks)
+    }
+
     private val key = WorldBlock(UUID.randomUUID(), BlockPos(-3, 65, 4))
 
     @Test

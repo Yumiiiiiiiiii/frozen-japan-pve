@@ -94,6 +94,16 @@ class RepairQueueModel<TData>(
     private val originalBlocks = linkedMapOf<BlockPos, TData>()
     private val brokenQueue = linkedSetOf<BlockPos>()
     private var displayDirty = true
+    internal fun move(delta: StagePlacement) {
+        if (!delta.shifted) return
+        val blocks = originalBlocks.mapKeys { delta.shift(it.key) }
+        val queue = brokenQueue.map(delta::shift)
+        originalBlocks.clear()
+        originalBlocks.putAll(blocks)
+        brokenQueue.clear()
+        brokenQueue.addAll(queue)
+    }
+
     val brokenCount get() = brokenQueue.size
 
     var repairMaterialPool: Int = 0
@@ -210,7 +220,10 @@ data class DestructiblesConfig(
         const val RESOURCE_PATH = "config/destructibles.yml"
 
         fun load(plugin: JavaPlugin, anchorBarricadeRegions: List<BoundingBox3i>): DestructiblesConfig {
-            val yaml = loadYaml(plugin, RESOURCE_PATH)
+            return parse(loadYaml(plugin, RESOURCE_PATH), anchorBarricadeRegions, StagePlacement(""))
+        }
+
+        internal fun parse(yaml: YamlConfiguration, anchorBarricadeRegions: List<BoundingBox3i>, placement: StagePlacement): DestructiblesConfig {
             val repairInterval = yaml.getLong("repair-interval-ticks", 35L).coerceAtLeast(10L)
             val costPerBlock = yaml.getInt("material-cost-per-block", 1).coerceAtLeast(1)
             val includeAnchors = yaml.getBoolean("include-map-anchor-barricades", true)
@@ -221,14 +234,14 @@ data class DestructiblesConfig(
             }
             for (map in yaml.getMapList("regions")) {
                 regions.add(
-                    BoundingBox3i.of(
+                    placement.shift(BoundingBox3i.of(
                         map.intOf("min-x", 0),
                         map.intOf("min-y", 0),
                         map.intOf("min-z", 0),
                         map.intOf("max-x", 0),
                         map.intOf("max-y", 0),
                         map.intOf("max-z", 0)
-                    )
+                    ))
                 )
             }
 

@@ -1,5 +1,6 @@
 package jp.contest.winter.combat
 
+import jp.contest.winter.world.stageDelta
 import jp.contest.winter.api.AnchorPoint
 import jp.contest.winter.api.EnemyType
 import jp.contest.winter.api.GameConfig
@@ -88,8 +89,8 @@ class AllySummonService(
         mapStageService.registerBlackoutHook(
             id = "winter_ally_sync",
             priority = 58
-        ) { _, _, targetWorld ->
-            respawnAllInWorld(targetWorld, sessionProvider().sessionId)
+        ) { from, to, targetWorld ->
+            respawnAllInWorld(targetWorld, sessionProvider().sessionId, mapStageService.stageDelta(from, to))
         }
     }
 
@@ -101,7 +102,7 @@ class AllySummonService(
         clearAll()
     }
 
-    private fun respawnAllInWorld(targetWorld: World, sessionId: String) {
+    private fun respawnAllInWorld(targetWorld: World, sessionId: String, delta: jp.contest.winter.world.StagePlacement) {
         for ((allyId, state) in states) {
             val view = views[allyId]
             // 救助犬は移動中の最新座標を引き継ぐ
@@ -110,6 +111,7 @@ class AllySummonService(
                 val loc = baseEntity.location
                 state.anchor = AnchorPoint(loc.x, loc.y, loc.z, loc.yaw, 0f)
             }
+            state.anchor = delta.shift(state.anchor)
             state.worldName = targetWorld.name
             chunkTickets?.hold("ally:$allyId", targetWorld, state.anchor.x, state.anchor.z, 2.0)
             view?.spawn(targetWorld, sessionId, state)

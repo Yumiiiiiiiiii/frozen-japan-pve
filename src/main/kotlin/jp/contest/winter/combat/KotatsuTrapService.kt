@@ -1,5 +1,6 @@
 package jp.contest.winter.combat
 
+import jp.contest.winter.world.stageDelta
 import io.papermc.paper.entity.TeleportFlag
 import jp.contest.winter.api.AnchorPoint
 import jp.contest.winter.api.EnemyType
@@ -64,8 +65,8 @@ class KotatsuTrapService(
         mapStageService.registerBlackoutHook(
             id = "winter_kotatsu_sync",
             priority = 55
-        ) { _, _, targetWorld ->
-            respawnAllInWorld(targetWorld, sessionProvider().sessionId)
+        ) { from, to, targetWorld ->
+            respawnAllInWorld(targetWorld, sessionProvider().sessionId, mapStageService.stageDelta(from, to))
         }
     }
 
@@ -74,7 +75,7 @@ class KotatsuTrapService(
         clearAll()
     }
 
-    private fun respawnAllInWorld(targetWorld: World, sessionId: String) {
+    private fun respawnAllInWorld(targetWorld: World, sessionId: String, delta: jp.contest.winter.world.StagePlacement) {
         for ((trapId, state) in states) {
             for (enemyId in state.sleepingEnemies.keys.toList()) {
                 displayFacade.removeEnemyAlertPlate(enemyId)
@@ -82,6 +83,7 @@ class KotatsuTrapService(
             state.sleepingEnemies.clear()
             state.seatAssignments.clear()
             state.cooldowns.clear()
+            state.anchor = delta.shift(state.anchor)
             state.worldName = targetWorld.name
             chunkTickets?.hold("kotatsu:$trapId", targetWorld, state.anchor.x, state.anchor.z, 2.0)
             views[trapId]?.spawn(targetWorld, sessionId, state)

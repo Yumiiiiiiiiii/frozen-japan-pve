@@ -1,5 +1,8 @@
 # 『極寒ニッポン防衛記』4ワールド共通アンカー座標設定
-# 全4ワールド（師走・正月・節分・立春）は同一座標系で構築する前提です。
+# アンカーは師走基準。省略時は全ステージの移動量が 0。ロビーは絶対座標。
+# stage-reference-origin: {x: 0, y: 80, z: 0}
+# stage-offsets:
+#   SHOGATSU: {x: 1000, y: 0, z: 0}
 
 worlds:
   SHIWASU: world_shiwasu

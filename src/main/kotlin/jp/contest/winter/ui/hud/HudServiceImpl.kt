@@ -296,7 +296,7 @@ class HudServiceImpl(
         val silent = session.phase != GamePhase.ACTIVE || state.zoneContext != context
         state.zoneContext = context.takeIf { session.phase == GamePhase.ACTIVE }
         val previous = state.tracker.current
-        val notify = state.tracker.observe(zoneProvider?.invoke(player.location) ?: config.zoneAt(player.location), tickCounter, silent)
+        val notify = state.tracker.observe((zoneProvider ?: { loc: Location -> config.zoneAt(loc) })(player.location), tickCounter, silent)
         val zone = state.tracker.current
         if (silent || previous != zone) {
             state.entry?.let(state.queue::discard)

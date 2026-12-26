@@ -1,5 +1,6 @@
 package jp.contest.winter.combat
 
+import jp.contest.winter.world.stageDelta
 import io.papermc.paper.event.entity.EntityKnockbackEvent
 
 import jp.contest.winter.api.BossHud
@@ -106,6 +107,8 @@ class CombatServiceImpl(
     private val mm = MiniMessage.miniMessage()
     internal var stats: SessionStatsTracker? = null
     internal val gateNegotiation = GateNegotiation(enabled = true)
+
+    private data class Survivor(val type: EnemyType, val point: AnchorPoint, val home: AnchorPoint, val hp: Double)
 
     private data class EnemyRuntimeState(
         val type: EnemyType,
@@ -278,15 +281,31 @@ class CombatServiceImpl(
         mapStageService.registerBlackoutHook(
             id = "winter_combat_cleanup",
             priority = 120
-        ) { _, to, targetWorld ->
+        ) { from, to, targetWorld ->
             stopSpawning()
+            val delta = mapStageService.stageDelta(from, to)
+            val survivors = if (to == SeasonStage.RISSHUN) emptyList() else
+                mapStageService.getWorld(from)?.livingEntities.orEmpty().mapNotNull { mob ->
+                    val type = resolveEnemyType(mob) ?: return@mapNotNull null
+                    if (mob.isDead || mob.persistentDataContainer.get(PdcKeys.SESSION_ID, PersistentDataType.STRING) != sessionService.sessionId)
+                        return@mapNotNull null
+                    val loc = mob.location
+                    val point = AnchorPoint(loc.x, loc.y, loc.z, loc.yaw, loc.pitch)
+                    val home = enemyRuntimeStates[mob.uniqueId]?.homeLocation?.toAnchor() ?: point
+                    Survivor(type, delta.shift(point), delta.shift(home), mob.health)
+                }
             val preservedZones = if (to != SeasonStage.RISSHUN) {
-                zundaZoneTracker.migrateWorld(targetWorld.name)
+                zundaZoneTracker.migrateWorld(targetWorld.name, delta)
             } else {
                 zundaZoneTracker.clear()
                 emptyList()
             }
-            clearAllCombatEntities(sessionService.sessionId, clearZones = (to == SeasonStage.RISSHUN))
+            clearAllCombatEntities(sessionService.sessionId, clearZones = (to == SeasonStage.RISSHUN), keepDrops = true)
+            survivors.forEach { (type, point, home, hp) ->
+                createEnemy(type, point.toLocation(targetWorld), enforceSpawnExclusion = false, home = home)?.let {
+                    it.health = minOf(it.health, hp)
+                }
+            }
             preservedZones.forEach { zone ->
                 val loc = Location(targetWorld, zone.x, zone.y, zone.z)
                 displayFacade.spawnZundaZoneVisual(zone.id, loc, zone.radius, zone.sessionId)
@@ -371,7 +390,8 @@ class CombatServiceImpl(
     private fun createEnemy(
         type: EnemyType,
         location: Location,
-        enforceSpawnExclusion: Boolean = true
+        enforceSpawnExclusion: Boolean = true,
+        home: AnchorPoint? = null
     ): LivingEntity? {
         if (enforceSpawnExclusion && spawnPoints().exclusion(location.toAnchor(), config.mapAnchors, hearthRegion) != null) {
             return null
@@ -412,7 +432,7 @@ class CombatServiceImpl(
         }
         enemyRuntimeStates[entity.uniqueId] = EnemyRuntimeState(
             type = type,
-            homeLocation = Location(world, spawnLoc.x, spawnLoc.y, spawnLoc.z),
+            homeLocation = home?.toLocation(world) ?: Location(world, spawnLoc.x, spawnLoc.y, spawnLoc.z),
             profile = profile,
             desiredModel = modelDef
         )
@@ -709,7 +729,7 @@ class CombatServiceImpl(
     /**
      * 設置物を残したまま、セッション内の全敵・戦闘飛び道具・伸びるお餅 Display・敵ドロップアイテムを一括削除する。
      */
-    fun clearAllCombatEntities(sessionId: String? = null, clearZones: Boolean = true): Int {
+    fun clearAllCombatEntities(sessionId: String? = null, clearZones: Boolean = true, keepDrops: Boolean = false): Int {
         var removed = despawnAllEnemies(sessionId)
         for (world in Bukkit.getWorlds()) {
             for (entity in world.entities) {
@@ -728,7 +748,7 @@ class CombatServiceImpl(
         if (clearZones) {
             zundaZoneTracker.clear().forEach { displayFacade.removeZundaZoneVisual(it.id) }
         }
-        removed += clearDroppedEnemyItems(sessionId)
+        if (!keepDrops) removed += clearDroppedEnemyItems(sessionId)
         removed += displayFacade.clearCombatDisplays(sessionId)
         return removed
     }

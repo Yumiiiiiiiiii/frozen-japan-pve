@@ -96,7 +96,15 @@ class TemperatureServiceImpl(
     private val handWarmers = HandWarmerEffects()
     internal var caveAreaProvider: () -> CaveArea? = { null }
 
-    internal fun caveClimateAt(location: Location) = caveAreaProvider()?.climateAt(location)
+    internal var baseHearth: (() -> jp.contest.winter.world.HearthRegion)? = null
+    private fun hearthDistance(location: Location, impl: BaseDefenseServiceImpl): Double {
+        val local = baseLocation(location) ?: return Double.POSITIVE_INFINITY
+        return baseHearth?.invoke()?.distanceToSurface(local) ?: impl.hearthRegion.distanceToSurface(location)
+    }
+
+    internal var baseLocation: (Location) -> Location? = { it }
+    internal var stagePoint: (jp.contest.winter.api.AnchorPoint) -> jp.contest.winter.api.AnchorPoint = { it }
+    internal fun caveClimateAt(location: Location) = baseLocation(location)?.let { caveAreaProvider()?.climateAt(it) }
     internal fun handWarmerSeconds(playerId: UUID) = handWarmers.secondsRemaining(playerId, Bukkit.getCurrentTick())
     internal fun clearHandWarmers() = handWarmers.clear()
 
@@ -166,7 +174,7 @@ class TemperatureServiceImpl(
         val zone = mapStageService.resolveZone(location)
         val impl = baseDefenseService as? BaseDefenseServiceImpl
         val distance = if (impl != null) {
-            impl.hearthRegion.distanceToSurface(location)
+            hearthDistance(location, impl)
         } else {
             val hearthLoc = config.mapAnchors.hearth
             val dx = location.x - hearthLoc.x
@@ -336,7 +344,7 @@ class TemperatureServiceImpl(
         )
         val impl = baseDefenseService as? BaseDefenseServiceImpl
         val distance = if (impl != null) {
-            impl.hearthRegion.distanceToSurface(player.location)
+            hearthDistance(player.location, impl)
         } else {
             val hearthLoc = config.mapAnchors.hearth
             val dx = player.location.x - hearthLoc.x
@@ -754,7 +762,7 @@ class TemperatureServiceImpl(
 
     private fun emitGeothermalSteam(world: World) {
         val cave = caveAreaProvider()?.takeIf { it.appliesTo(world.uid) && it.radius > 0.0 } ?: return
-        val center = cave.core?.toLocation(world)?.add(0.0, 0.45, 0.0) ?: return
+        val center = cave.core?.let(stagePoint)?.toLocation(world)?.add(0.0, 0.45, 0.0) ?: return
         if (!world.isChunkLoaded(center.blockX shr 4, center.blockZ shr 4) ||
             world.players.none { it.location.distanceSquared(center) <= 32.0 * 32.0 }) return
         world.spawnParticle(Particle.CAMPFIRE_COSY_SMOKE, center, 3, 1.4, 0.18, 1.4, 0.004)

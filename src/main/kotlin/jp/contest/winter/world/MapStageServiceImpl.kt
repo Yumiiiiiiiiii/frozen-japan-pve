@@ -13,11 +13,11 @@ import org.bukkit.GameRules
 import org.bukkit.Location
 import org.bukkit.Particle
 import org.bukkit.World
-import org.bukkit.configuration.file.YamlConfiguration
+import jp.contest.winter.api.PdcKeys
+import org.bukkit.persistence.PersistentDataType
 import org.bukkit.entity.Player
 import org.bukkit.plugin.java.JavaPlugin
 import org.bukkit.scheduler.BukkitTask
-import java.io.File
 import kotlin.math.floor
 
 /**
@@ -69,24 +69,25 @@ class MapStageServiceImpl(
     var participantTeleportOverride: ((Player, World) -> Location?)? = null
     internal var transitionPlayers: () -> Collection<Player> = { Bukkit.getOnlinePlayers() }
     private var blackoutPaused = false
-    private var deferredBlackout: Runnable? = null
+    internal lateinit var tickets: ChunkTicketRegistry
+    private val held = mutableSetOf<String>()
+
+    private fun releasePreloads() {
+        held.forEach { tickets.release(it) }
+        held.clear()
+    }
 
     internal fun setBlackoutPaused(paused: Boolean) {
         blackoutPaused = paused
-        if (!paused) {
-            val resume = deferredBlackout
-            deferredBlackout = null
-            resume?.run()
-        }
     }
 
-    override fun onEnable() {
-        val anchorsFile = File(plugin.dataFolder, GameConfig.MAP_ANCHORS_RESOURCE_PATH)
-        if (anchorsFile.exists()) {
-            val yaml = YamlConfiguration.loadConfiguration(anchorsFile)
-            forceLoadChunkRadius = yaml.getInt("force-load-chunk-radius", 2).coerceIn(0, 6)
-        }
-    }
+    internal lateinit var mapperProvider: () -> StageCoordinateMapper
+    internal val mapper get() = mapperProvider()
+    internal var extraAnchors: () -> List<AnchorPoint> = { emptyList() }
+    internal var movingAnchors: () -> List<AnchorPoint> = { emptyList() }
+    internal var sessionId: () -> String = { "" }
+    internal var radius: () -> Int = { 2 }
+    override fun onEnable() { forceLoadChunkRadius = radius() }
 
     override fun onDisable() {
         cancelPendingTransition()
@@ -105,10 +106,10 @@ class MapStageServiceImpl(
      * @return 待機中の遷移を破棄した場合 true
      */
     fun cancelPendingTransition(): Boolean {
-        if (pendingBlackoutTask == null && deferredBlackout == null) return false
+        if (pendingBlackoutTask == null) return false
         pendingBlackoutTask?.cancel()
         pendingBlackoutTask = null
-        deferredBlackout = null
+        releasePreloads()
         participantTeleportOverride = null
         isTransitioning = false
         return true
@@ -129,6 +130,10 @@ class MapStageServiceImpl(
         if (dedicated != null) return dedicated
 
         val worldName = config.mapAnchors.worlds[stage] ?: stage.worldName
+        if (mapper[stage].shifted) {
+            if (warnedMissingWorlds.add(worldName)) plugin.logger.warning("${stage.displayName}の配置先 $worldName が未ロードです。")
+            return null
+        }
         val fallback = resolveFallbackWorld()
         if (fallback != null && warnedMissingWorlds.add(worldName)) {
             plugin.logger.warning(
@@ -141,18 +146,18 @@ class MapStageServiceImpl(
 
     override fun resolveSameCoordinates(location: Location, targetStage: SeasonStage): Location? {
         val targetWorld = getWorld(targetStage) ?: return null
-        return Location(targetWorld, location.x, location.y, location.z, location.yaw, location.pitch)
+        return mapper.translate(location, activeStage, targetStage, targetWorld)
     }
 
     override fun resolveAnchor(anchor: AnchorPoint, stage: SeasonStage): Location? {
         val targetWorld = getWorld(stage) ?: return null
-        return anchor.toLocation(targetWorld)
+        return mapper.toStageLocation(anchor, stage, targetWorld)
     }
 
     internal var zoneProvider: ((Location) -> ZoneId?)? = null
 
     override fun resolveZone(location: Location): ZoneId =
-        (zoneProvider?.invoke(location) ?: config.zoneAt(location)) ?: ZoneId.BASE_TOWN
+        (zoneProvider ?: { loc: Location -> config.zoneAt(loc) })(location) ?: ZoneId.BASE_TOWN
 
     override fun registerBlackoutHook(
         id: String,
@@ -176,49 +181,29 @@ class MapStageServiceImpl(
         preTeleportHooks.remove(id)
     }
 
-    fun updateForceLoadedChunks(targetWorld: World) {
-        val hearth = config.mapAnchors.hearth
-        val centerChunkX = floor(hearth.x).toInt() shr 4
-        val centerChunkZ = floor(hearth.z).toInt() shr 4
-
-        // 旧ワールド側のフォースロードを解除（同一ワールドなら維持）
-        val iterator = forceLoadedChunks.entries.iterator()
-        while (iterator.hasNext()) {
-            val (worldName, chunks) = iterator.next()
-            if (worldName != targetWorld.name) {
-                val oldWorld = Bukkit.getWorld(worldName)
-                if (oldWorld != null) {
-                    chunks.forEach { (cx, cz) -> oldWorld.setChunkForceLoaded(cx, cz, false) }
-                }
-                iterator.remove()
-            }
-        }
-
-        val owned = forceLoadedChunks.getOrPut(targetWorld.name) { linkedSetOf() }
-        for (cx in (centerChunkX - forceLoadChunkRadius)..(centerChunkX + forceLoadChunkRadius)) {
-            for (cz in (centerChunkZ - forceLoadChunkRadius)..(centerChunkZ + forceLoadChunkRadius)) {
-                if (owned.add(cx to cz)) {
-                    targetWorld.setChunkForceLoaded(cx, cz, true)
-                }
-            }
-        }
-
+    private fun fixedChunks(stage: SeasonStage): Set<Pair<Int, Int>> = buildSet {
         val anchors = config.mapAnchors
-        val extraPoints = buildList {
-            anchors.nabePots.forEach { add(it.point) }
-            add(anchors.repairDepot)
-            anchors.gateThermometers.forEach { add(it.point) }
-            anchors.futons.forEach { add(it.point) }
-            addAll(enemyPoints())
+        fun addPoint(point: AnchorPoint, radius: Int = 0) {
+            val pos = mapper.toStagePoint(point, stage).toBlockPos()
+            val x = pos.x shr 4
+            val z = pos.z shr 4
+            for (cx in x-radius..x+radius) for (cz in z-radius..z+radius) add(cx to cz)
         }
-        for (pt in extraPoints) {
-            val dx = pt.x - hearth.x
-            val dz = pt.z - hearth.z
-            if (dx * dx + dz * dz > 200.0 * 200.0) continue
-            val cx = floor(pt.x).toInt() shr 4
-            val cz = floor(pt.z).toInt() shr 4
-            if (owned.add(cx to cz)) {
-                targetWorld.setChunkForceLoaded(cx, cz, true)
+        addPoint(anchors.hearth, forceLoadChunkRadius)
+        addPoint(anchors.repairDepot)
+        anchors.playerSpawns.forEach { addPoint(it) }
+        (anchors.nabePots + anchors.gateThermometers + anchors.futons).forEach { addPoint(it.point) }
+        extraAnchors().forEach { addPoint(it) }
+        enemyPoints().filter { kotlin.math.hypot(it.x - anchors.hearth.x, it.z - anchors.hearth.z) <= 200 }
+            .forEach { addPoint(it) }
+    }
+
+    fun updateForceLoadedChunks(targetWorld: World) {
+        releaseAllForceLoadedChunks()
+        for ((x, z) in fixedChunks(activeStage)) {
+            if (!targetWorld.isChunkForceLoaded(x, z)) {
+                targetWorld.setChunkForceLoaded(x, z, true)
+                forceLoadedChunks.getOrPut(targetWorld.name) { linkedSetOf() }.add(x to z)
             }
         }
     }
@@ -277,7 +262,7 @@ class MapStageServiceImpl(
 
     private fun startCherryParticles(world: World) {
         stopCherryParticles()
-        val hearth = config.mapAnchors.hearth
+        val hearth = mapper.toStagePoint(config.mapAnchors.hearth, activeStage)
         cherryParticleTask = Bukkit.getScheduler().runTaskTimer(
             plugin,
             Runnable {
@@ -308,37 +293,53 @@ class MapStageServiceImpl(
             plugin.logger.warning("[MapStageService] 遷移中のため重複呼び出し（-> $targetStage）をスキップしました。")
             return
         }
+        val target = getWorld(targetStage) ?: run {
+            participantTeleportOverride = null
+            onComplete?.invoke()
+            return
+        }
+        val source = getWorld(activeStage)
+        val sid = sessionId()
+        val from = activeStage
+        fun destination(player: Player) = participantTeleportOverride?.invoke(player, target)
+            ?: checkNotNull(mapper.translate(player.location, from, targetStage, target))
+        fun movingEntities() = source?.entities.orEmpty().filter {
+            it !is Player &&
+                it.persistentDataContainer.get(PdcKeys.SESSION_ID, PersistentDataType.STRING) == sid
+        }
         isTransitioning = true
 
         val executeBlackout = Runnable {
             pendingBlackoutTask = null
             try {
-                preTeleportHook?.invoke()
-                preTeleportHooks.values.toList().forEach { it.invoke() }
-
-                val targetWorld = getWorld(targetStage)
-                if (targetWorld != null) {
+                val targetWorld = target
+                if (Bukkit.getWorld(target.uid) === target) {
+                    preTeleportHook?.invoke()
+                    preTeleportHooks.values.toList().forEach { it.invoke() }
                     val fromStage = activeStage
                     val oldWorld = getWorld(fromStage)
-                    if (oldWorld != null && oldWorld.name != targetWorld.name) {
+                    if (oldWorld != null) {
                         onWorldLeaving?.invoke(oldWorld.name)
                     }
+                    // 同一ワールドで新規生成した表示まで消さないよう旧個体だけを記録する。
+                    val previous = movingEntities()
+                    previous.filterIsInstance<org.bukkit.entity.Item>().forEach { item ->
+                        val dest = checkNotNull(mapper.translate(item.location, from, targetStage, targetWorld))
+                        if (!item.teleport(dest)) {
+                            val replacement = targetWorld.dropItem(dest, item.itemStack)
+                            jp.contest.winter.core.SessionDrops.mark(replacement, sid)
+                            replacement.pickupDelay = item.pickupDelay
+                            item.remove()
+                        }
+                    }
+                    activeStage = targetStage
                     updateForceLoadedChunks(targetWorld)
                     applyWorldEnvironment(targetWorld, targetStage)
 
-                    val override = participantTeleportOverride
                     for (player in transitionPlayers()) {
                         val savedVelocity = player.velocity.clone()
-                        val customDest = override?.invoke(player, targetWorld)
-                        val destination = customDest ?: Location(
-                            targetWorld,
-                            player.location.x,
-                            player.location.y,
-                            player.location.z,
-                            player.location.yaw,
-                            player.location.pitch
-                        )
-                        if (player.world != destination.world || destination.distanceSquared(player.location) > 0.01) {
+                        val destination = destination(player)
+                        if (player.world != destination.world || destination.distanceSquared(player.location) > 0.0) {
                             player.teleport(destination)
                             player.velocity = savedVelocity
                         }
@@ -346,29 +347,80 @@ class MapStageServiceImpl(
 
                     // 先にステージ状態を確定させ、各 blackoutHook が新ステージを参照できるようにする
                     onBlackout?.invoke(targetWorld)
-                    activeStage = targetStage
                     blackoutHooks.forEach { it.hook(fromStage, targetStage, targetWorld) }
+                    previous.filter { it.isValid && (it is org.bukkit.entity.Display || it is org.bukkit.entity.Interaction) }
+                        .forEach { it.remove() }
                 }
             } finally {
+                releasePreloads()
                 participantTeleportOverride = null
                 isTransitioning = false
                 onComplete?.invoke()
             }
         }
 
-        if (fadeStyle == FadeStyle.INSTANT) {
+        // フェード中も移動するため、確定直前に移動先を再確認する。
+        val loads = mutableMapOf<Pair<Int, Int>, java.util.concurrent.CompletableFuture<org.bukkit.Chunk>>()
+        val fixed = fixedChunks(targetStage)
+        val hearth = mapper.toStagePoint(config.mapAnchors.hearth, targetStage).toLocation(target)
+        fun ready(): Boolean {
+            val required = fixed.toMutableSet()
+            fun around(loc: Location, r: Int) {
+                val x = loc.blockX shr 4
+                val z = loc.blockZ shr 4
+                for (cx in x-r..x+r) for (cz in z-r..z+r) required.add(cx to cz)
+            }
+            around(hearth, 1)
+            transitionPlayers().forEach { around(destination(it), 1) }
+            movingEntities().forEach { around(checkNotNull(mapper.translate(it.location, from, targetStage, target)), 0) }
+            movingAnchors().forEach { around(mapper.translate(it, from, targetStage).toLocation(target), 1) }
+            for (key in required) {
+                val (x, z) = key
+                if (target.isChunkLoaded(x, z) && loads[key]?.isDone != false) {
+                    val owner = "stage-preload:$x:$z"
+                    if (held.add(owner)) tickets.hold(owner, target, x * 16.0 + 8, z * 16.0 + 8, 0.0)
+                } else {
+                    val load = loads[key]
+                    if (load == null || load.isDone && !load.isCompletedExceptionally)
+                        loads[key] = target.getChunkAtAsync(x, z, true)
+                }
+            }
+            return required.all { (x, z) -> target.isChunkLoaded(x, z) && loads[x to z]?.isDone != false }
+        }
+        fun preload(): Boolean = try {
+            ready()
+        } catch (e: Exception) {
+            plugin.logger.log(java.util.logging.Level.SEVERE, "遷移先の読み込みを中断しました", e)
+            pendingBlackoutTask?.cancel()
+            pendingBlackoutTask = null
+            releasePreloads()
+            isTransitioning = false
+            participantTeleportOverride = null
+            onComplete?.invoke()
+            false
+        }
+        val instant = fadeStyle == FadeStyle.INSTANT
+        if (!instant) hudService.playScreenFade(transitionPlayers(), fadeStyle, 10, fadeStayTicks, fadeExitTicks)
+        if (preload() && instant && !blackoutPaused) {
             executeBlackout.run()
             return
         }
-
-        val fadeInTicks = 10
-        val stayTicks = fadeStayTicks
-        val fadeOutTicks = fadeExitTicks
-        hudService.playScreenFade(transitionPlayers(), fadeStyle, fadeInTicks, stayTicks, fadeOutTicks)
-        pendingBlackoutTask = Bukkit.getScheduler().runTaskLater(plugin, Runnable {
-            pendingBlackoutTask = null
-            if (blackoutPaused) deferredBlackout = executeBlackout else executeBlackout.run()
-        }, fadeInTicks.toLong())
+        if (!isTransitioning) return
+        var elapsed = 0
+        pendingBlackoutTask = Bukkit.getScheduler().runTaskTimer(plugin, Runnable {
+            if (blackoutPaused) return@Runnable
+            elapsed += 5
+            if (elapsed > 600 || Bukkit.getWorld(target.uid) !== target || loads.values.any { it.isCompletedExceptionally }) {
+                plugin.logger.severe("遷移先チャンクの読み込みに失敗しました。移動を中止します。")
+                cancelPendingTransition()
+                onComplete?.invoke()
+            } else if (preload()) {
+                pendingBlackoutTask?.cancel()
+                executeBlackout.run()
+            } else if (isTransitioning && !instant && elapsed % 15 == 0) {
+                hudService.playScreenFade(transitionPlayers(), fadeStyle, 0, fadeStayTicks, fadeExitTicks)
+            }
+        }, if (instant) 1L else 10L, 5L)
     }
 
     private val fadeStayTicks = 20

@@ -27,6 +27,12 @@ internal data class CaveGenerationPlan(
     val veins: List<CaveVein>
 )
 
+// Undo と同期用の parameters は常に基準座標のまま保持する。
+internal fun CaveGenerationPlan.placed(p: StagePlacement) = if (!p.shifted) this else copy(
+    bounds = p.shift(bounds), core = p.shift(core), blocks = blocks.mapKeys { p.shift(it.key) },
+    paths = paths.map { it.map(p::shift) }, veins = veins.map { it.copy(blocks = it.blocks.map(p::shift)) }
+)
+
 internal fun BoundingBox3i.protectionConflict(regions: Map<String, BoundingBox3i>) =
     regions.entries.firstOrNull { overlaps(it.value) }?.key
 

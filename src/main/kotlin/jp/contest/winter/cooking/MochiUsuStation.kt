@@ -1,5 +1,6 @@
 package jp.contest.winter.cooking
 
+import jp.contest.winter.world.stageDelta
 import jp.contest.winter.core.SessionStatsTracker
 
 import io.papermc.paper.event.player.PrePlayerAttackEntityEvent
@@ -44,7 +45,11 @@ class MochiUsuStation(
     private var now = 0L
 
     override fun onEnable() {
-        mapStageService.registerBlackoutHook(BLACKOUT_HOOK, priority = 60) { _, _, targetWorld ->
+        mapStageService.registerBlackoutHook(BLACKOUT_HOOK, priority = 60) { from, to, targetWorld ->
+            val delta = mapStageService.stageDelta(from, to)
+            val moved = stations.mapKeys { delta.shift(it.key) }
+            stations.clear()
+            stations.putAll(moved)
             spawn(targetWorld, sessionProvider().sessionId)
         }
     }

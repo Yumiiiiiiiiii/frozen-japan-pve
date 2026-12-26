@@ -12,6 +12,7 @@ import jp.contest.winter.ui.hud.UiGlyphs
 import jp.contest.winter.world.BaseDefenseServiceImpl
 import jp.contest.winter.world.HearthLevelSpec
 import jp.contest.winter.world.HearthRegion
+import jp.contest.winter.world.stageDelta
 import jp.contest.winter.world.HearthTemplateManager
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.minimessage.MiniMessage
@@ -258,10 +259,12 @@ class HearthVisualService(
      * 全ステージワールドの `HearthRegion` 内にある旧ブロック（バニラ焚き火・旧石枠）を床保護付きで手動クリアする。
      */
     fun clearRegionBlocksAcrossStageWorlds(): Int {
-        val region = baseDefenseService.hearthRegion
-        val worlds = SeasonStage.entries.mapNotNull { mapStageService.getWorld(it) }.distinctBy { it.name }
+        val targets = SeasonStage.entries.mapNotNull { stage ->
+            val world = mapStageService.getWorld(stage) ?: return@mapNotNull null
+            world to mapStageService.stageDelta(sessionProvider().currentStage, stage).shift(baseDefenseService.hearthRegion)
+        }.distinct()
         var cleared = 0
-        for (world in worlds) {
+        for ((world, region) in targets) {
             val (clearStartY, _) = detectBaseY(world, region)
             for (x in region.minX..region.maxX) {
                 for (y in clearStartY..region.maxY) {
@@ -291,7 +294,6 @@ class HearthVisualService(
         val visualCfg = baseDefenseService.hearthUpgradeConfig.visual
         val center = region.center()
         val fp = HearthVisualLayout.computeFootprint(region)
-        world.getChunkAt(center.x.toInt() shr 4, center.z.toInt() shr 4).load(true)
 
         val appliedTemplate = if (applyTemplate) {
             templateManager.applyTemplateIfPresent(world, region, level)
@@ -827,6 +829,7 @@ class HearthVisualService(
         tickStep++
         baseDefenseService.updateRepairDepotDisplayIfDirty()
         val session = sessionProvider()
+        if (session.phase == GamePhase.CLEAR || session.phase == GamePhase.FAILED) return
         if (session.phase == GamePhase.ACTIVE) {
             baseDefenseService.tickHearthPassiveRegen(intervalSeconds = 0.5)
         }

@@ -72,7 +72,6 @@ class DefaultDisplayFacade(
             lastAnchor = anchor
             lastState = state
             val loc = anchor.toLocation(world)
-            loc.chunk.load(true)
             val textLoc = loc.clone().add(0.0, 2.05, 0.0)
             val comp = buildComponent(state)
             val display = world.spawn(textLoc, TextDisplay::class.java) { td ->
@@ -327,6 +326,10 @@ class DefaultDisplayFacade(
     }
 
     override fun getStation(stationId: String): StationView? = stations[stationId]
+
+    internal fun translateStations(delta: jp.contest.winter.world.StagePlacement) {
+        stations.values.forEach { view -> view.lastAnchor = view.lastAnchor?.let(delta::shift) }
+    }
 
     override fun respawnAllStationsInWorld(targetWorld: World, sessionId: String) {
         stations.values.forEach { view ->

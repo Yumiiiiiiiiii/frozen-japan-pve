@@ -20,7 +20,8 @@ internal data class CaveAnchors(
     val bounds: BoundingBox3i,
     val core: BlockPos,
     val radius: Double,
-    val worlds: Set<UUID>
+    val worlds: Set<UUID>,
+    val placements: Set<String> = worlds.mapTo(mutableSetOf()) { "$it:0:0:0" }
 )
 
 /**
@@ -46,6 +47,25 @@ data class SetupValidationReport(
  * `map-anchors.yml` / `destructibles.yml` / `presets.yml` の読み書きと検証ロジック（単体テスト対象）。
  */
 object MapConfigCodec {
+    internal fun readOffsets(yaml: YamlConfiguration) = SeasonStage.entries.associateWith {
+        val path = "stage-offsets.$it"
+        BlockPos(yaml.getInt("$path.x"), yaml.getInt("$path.y"), yaml.getInt("$path.z"))
+    }
+
+    internal fun readReference(yaml: YamlConfiguration) = yaml.getConfigurationSection("stage-reference-origin")?.run {
+        BlockPos(getInt("x"), getInt("y"), getInt("z"))
+    }
+
+    internal fun writeOffsets(yaml: YamlConfiguration, reference: BlockPos?, offsets: Map<SeasonStage, BlockPos>) {
+        fun writePos(path: String, pos: BlockPos) {
+            yaml.set("$path.x", pos.x)
+            yaml.set("$path.y", pos.y)
+            yaml.set("$path.z", pos.z)
+        }
+        reference?.let { writePos("stage-reference-origin", it) }
+        offsets.forEach { (stage, pos) -> writePos("stage-offsets.$stage", pos) }
+    }
+
 
     internal fun writeCave(yaml: YamlConfiguration, cave: CaveAnchors?) {
         if (cave == null) {
@@ -57,6 +77,7 @@ object MapConfigCodec {
         yaml.set("cave-generation.length", length)
         yaml.set("cave-generation.seed", seed)
         yaml.set("cave-generation.worlds", cave.worlds.map(UUID::toString))
+        yaml.set("cave-generation.placements", cave.placements.toList())
         writeBox(yaml, "cave-region", cave.bounds)
         writeAnchor(yaml, "cave-entrance", origin)
         yaml.set("cave-geothermal-core.x", cave.core.x + 0.5)
@@ -103,7 +124,8 @@ object MapConfigCodec {
         }.toSet()
         return CaveAnchors(
             CaveParameters(anchor, length, yaml.getLong("cave-generation.seed")),
-            bounds, corePos, core.getDouble("radius"), worlds
+            bounds, corePos, core.getDouble("radius"), worlds,
+            yaml.getStringList("cave-generation.placements").toSet().ifEmpty { worlds.map { "$it:0:0:0" }.toSet() }
         )
     }
 

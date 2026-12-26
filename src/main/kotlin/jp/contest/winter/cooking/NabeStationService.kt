@@ -59,7 +59,7 @@ class NabeStationService(
             id = "winter_nabe_sync",
             priority = 60
         ) { _, _, targetWorld ->
-            respawnAllInWorld(targetWorld, sessionProvider().sessionId)
+            syncAnchorsAndRespawn(targetWorld, sessionProvider().sessionId)
         }
         startTickScheduler()
     }

@@ -16,6 +16,8 @@ import org.bukkit.Bukkit
 import java.util.UUID
 import jp.contest.winter.world.CaveArea
 import jp.contest.winter.world.zoneAt
+import jp.contest.winter.world.StageCoordinateMapper
+import jp.contest.winter.world.StagePlacement
 import org.bukkit.Location
 import org.bukkit.World
 import org.bukkit.configuration.InvalidConfigurationException
@@ -39,7 +41,8 @@ class MapConfigManager(private val plugin: JavaPlugin) {
     var currentConfig: GameConfig = GameConfig.load(plugin)
         private set
 
-    var spawns = SpawnPoints.read(YamlConfiguration.loadConfiguration(anchorsFile()))
+    private val anchorYaml = YamlConfiguration.loadConfiguration(anchorsFile())
+    var spawns = SpawnPoints.read(anchorYaml)
         private set
 
     var dashboardAnchor: AnchorPoint? = null
@@ -62,7 +65,93 @@ class MapConfigManager(private val plugin: JavaPlugin) {
     internal var caveArea: CaveArea? = null
         private set
 
-    internal fun zoneAt(location: Location) = currentConfig.zoneAt(location, caveArea)
+    private val writer = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val offsets = MapConfigCodec.readOffsets(anchorYaml).toMutableMap()
+    var reference = MapConfigCodec.readReference(anchorYaml)
+        private set
+
+    private fun placements() = StageCoordinateMapper(offsets.mapValues { (stage, d) ->
+        StagePlacement(currentConfig.mapAnchors.worlds[stage] ?: stage.worldName, d.x, d.y, d.z)
+    })
+    var mapper = placements()
+        private set
+    var activeStage: () -> SeasonStage = { SeasonStage.SHIWASU }
+    val placement get() = mapper[activeStage()]
+    private var cachedSource: GameConfig? = null
+    private var cachedPlacement: StagePlacement? = null
+    private lateinit var projected: GameConfig
+    val runtime: GameConfig get() {
+        val p = placement
+        if (cachedSource !== currentConfig || cachedPlacement != p) {
+            projected = p.project(currentConfig)
+            cachedSource = currentConfig
+            cachedPlacement = p
+        }
+        return projected
+    }
+
+    private var spawnCache: Triple<StagePlacement, SpawnPoints, SpawnPoints>? = null
+    val runtimeSpawns: SpawnPoints get() {
+        val p = placement
+        if (!p.shifted) return spawns
+        spawnCache?.let { if (it.first == p && it.second === spawns) return it.third }
+        val points = spawns.run {
+            copy(bandits = bandits.map(p::shift), oni = oni.map(p::shift), waypoints = waypoints.map(p::shift))
+        }
+        spawnCache = Triple(p, spawns, points)
+        return points
+    }
+
+    fun nearest(location: Location) = mapper.nearest(location,
+        reference?.let { AnchorPoint(it.x.toDouble(), it.y.toDouble(), it.z.toDouble()) } ?: currentConfig.mapAnchors.hearth)
+    fun at(location: Location) = nearest(location)?.let { mapper[it] } ?: StagePlacement(location.world?.name.orEmpty())
+    fun localBox(location: Location, box: BoundingBox3i) = StagePlacement("").relativeTo(at(location)).shift(box)
+    fun local(location: Location) = nearest(location)?.let { mapper.toBasePos(location, it) } ?: location
+    fun base(location: Location) = mapper.toBasePos(location, activeStage())
+        ?: location.takeIf { Bukkit.getWorld(placement.worldName) == null && !placement.shifted }
+    internal fun localCave(id: UUID): CaveArea? {
+        val saved = cave
+        if (saved != null && saved.placements.isNotEmpty() && placement.caveKey(id) !in saved.placements) return null
+        return caveArea
+    }
+    internal fun zoneAt(location: Location) = base(location)?.let { currentConfig.zoneAt(it, location.world?.uid?.let(::localCave)) }
+    fun pairs() = mapper.pairs(currentConfig.mapAnchors.run {
+        zones.values + barricadeRegions + namedDestructibles.map { it.box } +
+            hearthRegion.toBoundingBox3i() + listOfNotNull(caveArea?.bounds)
+    })
+
+    fun configure(stage: SeasonStage, world: String, offset: BlockPos, origin: BlockPos? = null) {
+        if (origin != null) reference = origin
+        offsets[stage] = offset
+        setWorld(stage, world)
+    }
+
+    private fun persistAnchors() = persist(anchorsFile(), anchorYaml)
+
+    private fun persist(target: File, yaml: YamlConfiguration) {
+        val content = yaml.saveToString()
+        val file = target.toPath()
+        writer.execute {
+            try {
+                Files.createDirectories(file.parent)
+                val temp = Files.createTempFile(file.parent, "anchors-", ".yml")
+                try {
+                    Files.writeString(temp, content)
+                    Files.move(temp, file, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                } finally {
+                    Files.deleteIfExists(temp)
+                }
+            } catch (e: Exception) {
+                plugin.logger.log(Level.SEVERE, "ステージ設定の保存に失敗しました", e)
+            }
+        }
+    }
+
+    fun close() {
+        writer.shutdown()
+        writer.awaitTermination(5, java.util.concurrent.TimeUnit.SECONDS)
+    }
+
 
     val hearthRegion: HearthRegion
         get() = explicitHearthRegion ?: HearthRegion.defaultFromCenter(currentConfig.mapAnchors.hearth)
@@ -92,10 +181,15 @@ class MapConfigManager(private val plugin: JavaPlugin) {
     private fun destructiblesFile(): File = File(plugin.dataFolder, "config/destructibles.yml")
     private fun presetsFile(): File = File(plugin.dataFolder, GameConfig.PRESETS_RESOURCE_PATH)
 
+    private var destructiblesYaml = YamlConfiguration()
+    internal fun destructibles() = jp.contest.winter.world.DestructiblesConfig.parse(
+        destructiblesYaml, runtime.mapAnchors.barricadeRegions, placement
+    )
+
     private fun loadExtras() {
         val af = anchorsFile()
         if (af.exists()) {
-            val yaml = YamlConfiguration.loadConfiguration(af)
+            val yaml = anchorYaml
             cave = MapConfigCodec.readCave(yaml)
             caveArea = MapConfigCodec.readCaveArea(yaml)
             dashboardAnchor = MapConfigCodec.readDashboardAnchor(yaml)
@@ -120,22 +214,22 @@ class MapConfigManager(private val plugin: JavaPlugin) {
             plugin.saveResource("config/destructibles.yml", false)
         }
         if (df.exists()) {
-            val yaml = YamlConfiguration.loadConfiguration(df)
-            namedDestructibles = MapConfigCodec.readNamedDestructibles(yaml)
+            destructiblesYaml = YamlConfiguration.loadConfiguration(df)
+            namedDestructibles = MapConfigCodec.readNamedDestructibles(destructiblesYaml)
         }
     }
 
     private fun updateAnchors(targetWorld: World? = null, transform: (MapAnchorsConfig) -> MapAnchorsConfig) {
         val next = transform(currentConfig.mapAnchors)
         currentConfig = currentConfig.copy(mapAnchors = next)
+        mapper = placements()
         saveAnchors()
         onConfigChanged?.invoke(targetWorld)
     }
 
     fun saveAnchors() {
-        val file = anchorsFile()
-        file.parentFile?.mkdirs()
-        val yaml = if (file.exists()) YamlConfiguration.loadConfiguration(file) else YamlConfiguration()
+        val yaml = anchorYaml
+        MapConfigCodec.writeOffsets(yaml, reference, offsets)
         MapConfigCodec.writeMapAnchors(
             yaml,
             currentConfig.mapAnchors,
@@ -146,41 +240,31 @@ class MapConfigManager(private val plugin: JavaPlugin) {
             mochiUsus = mochiUsus
         )
         spawns.save(yaml)
-        yaml.save(file)
+        persistAnchors()
     }
 
     fun saveDestructibles() {
-        val file = destructiblesFile()
-        file.parentFile?.mkdirs()
-        val yaml = if (file.exists()) YamlConfiguration.loadConfiguration(file) else YamlConfiguration()
-        MapConfigCodec.writeNamedDestructibles(yaml, namedDestructibles)
-        yaml.save(file)
+        MapConfigCodec.writeNamedDestructibles(destructiblesYaml, namedDestructibles)
+        persist(destructiblesFile(), destructiblesYaml)
     }
 
-    internal fun registerCave(plan: CaveGenerationPlan, world: UUID) {
-        val applied = cave?.takeIf { it.parameters == plan.parameters }?.worlds.orEmpty() + world
-        saveCave(CaveAnchors(plan.parameters, plan.bounds, plan.core, plan.radius, applied))
+    internal fun registerCave(plan: CaveGenerationPlan, world: UUID, key: String) {
+        val old = cave?.takeIf { it.parameters == plan.parameters }
+        saveCave(CaveAnchors(plan.parameters, plan.bounds, plan.core, plan.radius,
+            old?.worlds.orEmpty() + world, old?.placements.orEmpty() + key))
     }
 
-    internal fun removeCaveWorld(parameters: CaveParameters, world: UUID) {
-        val current = cave?.takeIf { it.parameters == parameters && world in it.worlds } ?: return
-        val remaining = current.worlds - world
-        saveCave(current.copy(worlds = remaining).takeIf { remaining.isNotEmpty() })
+    internal fun removeCaveWorld(parameters: CaveParameters, world: UUID, key: String) {
+        val current = cave?.takeIf { it.parameters == parameters && key in it.placements } ?: return
+        val remaining = current.placements - key
+        val worlds = if (remaining.any { it.startsWith("$world:") }) current.worlds else current.worlds - world
+        saveCave(current.copy(worlds = worlds, placements = remaining).takeIf { remaining.isNotEmpty() })
     }
 
     private fun saveCave(next: CaveAnchors?) {
-        val file = anchorsFile()
-        Files.createDirectories(file.parentFile.toPath())
-        val yaml = YamlConfiguration()
-        if (file.exists()) yaml.load(file)
+        val yaml = anchorYaml
         MapConfigCodec.writeCave(yaml, next)
-        val temporary = Files.createTempFile(file.parentFile.toPath(), "cave-anchors-", ".yml")
-        try {
-            yaml.save(temporary.toFile())
-            Files.move(temporary, file.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-        } finally {
-            Files.deleteIfExists(temporary)
-        }
+        persistAnchors()
         cave = next
         caveArea = MapConfigCodec.readCaveArea(yaml)
     }
@@ -348,10 +432,8 @@ class MapConfigManager(private val plugin: JavaPlugin) {
     }
 
     private fun saveSpawns(next: SpawnPoints) {
-        val file = anchorsFile()
-        val yaml = YamlConfiguration.loadConfiguration(file)
-        next.save(yaml)
-        yaml.save(file)
+        next.save(anchorYaml)
+        persistAnchors()
         spawns = next
         onSpawnsChanged?.invoke()
     }
@@ -412,6 +494,6 @@ class MapConfigManager(private val plugin: JavaPlugin) {
         val report = MapConfigCodec.validateSetup(currentConfig.mapAnchors) { worldName ->
             Bukkit.getWorld(worldName) != null
         }
-        return report.copy(warnings = report.warnings + spawns.warnings(currentConfig.mapAnchors, hearthRegion))
+        return report.copy(warnings = report.warnings + pairs().filter { it.second }.map { it.first } + spawns.warnings(currentConfig.mapAnchors, hearthRegion))
     }
 }

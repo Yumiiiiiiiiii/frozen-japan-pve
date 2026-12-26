@@ -35,36 +35,43 @@ class CaveGeneratorService(
     }
 
     private class Rejected(message: String) : RuntimeException(message)
-    private val undo = CaveUndoStore(plugin.dataFolder.toPath().resolve("cave-undo"))
+    private fun undoStore(p: StagePlacement): CaveUndoStore {
+        val dir = plugin.dataFolder.toPath().resolve("cave-undo")
+        return CaveUndoStore(if (p.shifted) dir.resolve("${p.offsetX}_${p.offsetY}_${p.offsetZ}") else dir)
+    }
     private var task: BukkitTask? = null
     private val heldChunks = mutableSetOf<String>()
     val busy get() = task != null
 
     fun generate(player: Player, length: Int = 60, seed: Long = Random.nextLong()): Int {
-        val location = player.location
+        val placement = manager.at(player.location)
+        val location = manager.local(player.location)
         val origin = AnchorPoint(location.x, location.y, location.z, location.yaw)
         val parameters = CaveParameters(origin, length.coerceIn(35, 90), seed)
         val world = player.world
         return start(player) { notify ->
             notify("洞窟生成を準備します（長さ ${parameters.length}、シード $seed）。")
             val plan = await(background { CaveTerrainPlanner.plan(parameters) })
-            generateIn(world, plan, notify)
+            generateIn(world, plan, placement, notify)
         }
     }
 
     fun sync(player: Player): Int = start(player) { notify ->
         val cave = manager.cave ?: throw Rejected("同期する洞窟が登録されていません。")
         val targets = SeasonStage.entries.map { stage ->
-            stages.getDedicatedWorld(stage) ?: throw Rejected("${stage.displayName}の登録ワールドが未ロードです。")
-        }.distinctBy { it.uid }
+            val world = stages.getDedicatedWorld(stage) ?: throw Rejected("${stage.displayName}の登録ワールドが未ロードです。")
+            world to manager.mapper[stage]
+        }.distinctBy { (world, p) -> p.caveKey(world.uid) }
         val plan = await(background { CaveTerrainPlanner.plan(cave.parameters) })
-        for (world in targets) validate(world, plan.bounds)
-        val remaining = targets.filterNot { it.uid in cave.worlds }
-        for (world in remaining) generateIn(world, plan, notify)
-        notify("洞窟同期完了（今回 ${remaining.size}／対象 ${targets.size} ワールド、シード ${cave.parameters.seed}）。")
+        for ((world, p) in targets) validate(world, p.shift(plan.bounds))
+        val remaining = targets.filterNot { (world, p) -> p.caveKey(world.uid) in cave.placements }
+        for ((world, p) in remaining) generateIn(world, plan, p, notify)
+        notify("洞窟同期完了（今回 ${remaining.size}／対象 ${targets.size} 配置、シード ${cave.parameters.seed}）。")
     }
 
     fun undo(player: Player): Int {
+        val placement = manager.at(player.location)
+        val undo = undoStore(placement)
         val world = player.world
         return start(player) { notify ->
             val worldId = world.uid
@@ -79,7 +86,7 @@ class CaveGeneratorService(
             visit(world, bounds, snapshot.blocks.entries) { (pos, value) ->
                 setBlock(world, pos, data.getValue(value))
             }
-            manager.removeCaveWorld(snapshot.parameters, world.uid)
+            manager.removeCaveWorld(snapshot.parameters, world.uid, placement.caveKey(world.uid))
             await(background { undo.remove(worldId) })
             notify("洞窟 Undo 完了（${world.name}、${snapshot.blocks.size} ブロック）。")
         }
@@ -115,7 +122,11 @@ class CaveGeneratorService(
         return 1
     }
 
-    private suspend fun SequenceScope<Unit>.generateIn(world: World, plan: CaveGenerationPlan, notify: (String) -> Unit) {
+    private suspend fun SequenceScope<Unit>.generateIn(
+        world: World, base: CaveGenerationPlan, placement: StagePlacement, notify: (String) -> Unit
+    ) {
+        val undo = undoStore(placement)
+        val plan = await(background { base.placed(placement) })
         validate(world, plan.bounds)
         val worldId = world.uid
         val data = parseData(plan.blocks.values)
@@ -133,7 +144,7 @@ class CaveGeneratorService(
         visit(world, plan.bounds, plan.blocks.entries) { (pos, value) ->
             setBlock(world, pos, data.getValue(value))
         }
-        manager.registerCave(plan, world.uid)
+        manager.registerCave(base, world.uid, placement.caveKey(world.uid))
         releaseChunks()
         notify("洞窟生成完了（${world.name}、${plan.blocks.size} ブロック、シード ${plan.parameters.seed}）。")
     }
@@ -164,7 +175,10 @@ class CaveGeneratorService(
         val regions = protectedZones.associate { zone ->
             zone.name to (zones[zone] ?: throw Rejected("保護領域 ${zone.name} を登録してください。"))
         } + ("HearthRegion" to manager.hearthRegion.toBoundingBox3i())
-        val conflict = bounds.protectionConflict(regions)
+        val placements = SeasonStage.entries.map { manager.mapper[it] }.filter { it.worldName == world.name }
+        val conflict = placements.ifEmpty { listOf(StagePlacement(world.name)) }.firstNotNullOfOrNull { p ->
+            bounds.protectionConflict(regions.mapValues { p.shift(it.value) })
+        }
         if (conflict != null) throw Rejected("洞窟の範囲が保護領域 $conflict と重なります。")
     }
 

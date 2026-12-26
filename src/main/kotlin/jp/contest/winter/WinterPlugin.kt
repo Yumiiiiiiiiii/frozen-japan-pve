@@ -143,7 +143,7 @@ class WinterPlugin : JavaPlugin() {
     override fun onEnable() {
         val mm = MiniMessage.miniMessage()
         mapConfigManager = MapConfigManager(this)
-        val configProvider: () -> GameConfig = { mapConfigManager.currentConfig }
+        val configProvider: () -> GameConfig = { mapConfigManager.runtime }
 
         lateinit var sessionRef: SessionServiceImpl
         lateinit var temperatureRef: TemperatureServiceImpl
@@ -201,18 +201,24 @@ class WinterPlugin : JavaPlugin() {
         )
         hudService.zoneProvider = mapConfigManager::zoneAt
         hudRef = hudService
-        val mapStageService = MapStageServiceImpl(this, configProvider, hudService) {
+        val mapStageService = MapStageServiceImpl(this, { mapConfigManager.currentConfig }, hudService) {
             mapConfigManager.spawns.run { bandits + oni }
         }
+        mapStageService.tickets = chunkTickets
+        mapStageService.radius = { mapConfigManager.forceLoadChunkRadius }
+        mapStageService.mapperProvider = { mapConfigManager.mapper }
+        mapConfigManager.activeStage = { mapStageService.activeStage }
+        mapStageService.extraAnchors = { mapConfigManager.mochiUsus + listOfNotNull(mapConfigManager.dashboardAnchor, mapConfigManager.garageAnchor) }
         mapStageService.zoneProvider = mapConfigManager::zoneAt
         mapStageService.onWorldLeaving = { oldWorldName ->
             if (::setupWandController.isInitialized) setupWandController.stopPreviews()
             modelBridge.purgeWorldTrackers(oldWorldName)
         }
         val baseDefenseService = BaseDefenseServiceImpl(this, configProvider, mapStageService, skillService)
+        baseDefenseService.destructiblesProvider = mapConfigManager::destructibles
         baseDefenseService.modelBridge = modelBridge
         baseDefenseService.modelConfig = modelConfig
-        baseDefenseService.hearthRegionProvider = { mapConfigManager.hearthRegion }
+        baseDefenseService.hearthRegionProvider = { mapConfigManager.placement.shift(mapConfigManager.hearthRegion) }
         baseDefenseService.presetProvider = { sessionRef.selectedPreset }
         baseDefenseService.participantCountProvider = { sessionRef.activePlayerCount() }
         baseDefenseRef = baseDefenseService
@@ -235,7 +241,12 @@ class WinterPlugin : JavaPlugin() {
             skillService = skillService,
             hudService = hudService
         )
-        temperatureService.caveAreaProvider = { mapConfigManager.caveArea }
+        temperatureService.caveAreaProvider = {
+            mapStageService.getWorld(mapStageService.activeStage)?.let { mapConfigManager.localCave(it.uid) }
+        }
+        temperatureService.baseHearth = { mapConfigManager.hearthRegion }
+        temperatureService.baseLocation = mapConfigManager::base
+        temperatureService.stagePoint = { mapConfigManager.placement.shift(it) }
         temperatureRef = temperatureService
         val playerDownedService = PlayerDownedService(
             plugin = this,
@@ -250,7 +261,7 @@ class WinterPlugin : JavaPlugin() {
         downedService = playerDownedService
         temperatureService.downedCheckProvider = playerDownedService::isDowned
         val combatService = CombatServiceImpl(
-            spawnPoints = { mapConfigManager.spawns },
+            spawnPoints = { mapConfigManager.runtimeSpawns },
             plugin = this,
             configProvider = configProvider,
             sessionService = sessionProxy,
@@ -275,10 +286,10 @@ class WinterPlugin : JavaPlugin() {
         mapConfigManager.onGateNegotiationChanged = combatService::setGateNegotiationEnabled
         combatService.combatTuning = jp.contest.winter.combat.CombatTuning.load(this)
         combatService.baseDefenseImpl = baseDefenseService
-        combatService.mochiUsusProvider = { mapConfigManager.mochiUsus }
+        combatService.mochiUsusProvider = { mapConfigManager.mochiUsus.map(mapConfigManager.placement::shift) }
         combatService.modelBridge = modelBridge
         combatService.modelConfig = modelConfig
-        combatService.hearthRegionProvider = { mapConfigManager.hearthRegion }
+        combatService.hearthRegionProvider = { mapConfigManager.placement.shift(mapConfigManager.hearthRegion) }
         allySummonService = AllySummonService(
             configProvider = configProvider,
             sessionProvider = { sessionRef },
@@ -303,7 +314,7 @@ class WinterPlugin : JavaPlugin() {
         snowVehicleService = SnowVehicleService(
             plugin = this,
             configProvider = configProvider,
-            garageAnchorProvider = { mapConfigManager.garageAnchor },
+            garageAnchorProvider = { mapConfigManager.garageAnchor?.let(mapConfigManager.placement::shift) },
             sessionProvider = { sessionRef },
             mapStageService = mapStageService,
             baseDefenseService = baseDefenseService,
@@ -366,7 +377,7 @@ class WinterPlugin : JavaPlugin() {
         playerDownedService.onBeforeEnterDowned = { player -> sleepController.wakePlayer(player.uniqueId, notify = false) }
 
         mochiUsuStation = MochiUsuStation(
-            anchorProvider = { mapConfigManager.mochiUsus },
+            anchorProvider = { mapConfigManager.mochiUsus.map(mapConfigManager.placement::shift) },
             sessionProvider = { sessionImpl },
             mapStageService = mapStageService,
             skillService = skillService,
@@ -400,7 +411,7 @@ class WinterPlugin : JavaPlugin() {
         dialogStationController = DialogStationController(
             plugin = this,
             configProvider = configProvider,
-            dashboardAnchorProvider = { mapConfigManager.dashboardAnchor },
+            dashboardAnchorProvider = { mapConfigManager.dashboardAnchor?.let(mapConfigManager.placement::shift) },
             sessionProvider = { sessionImpl },
             baseDefenseProvider = { baseDefenseService },
             mapStageService = mapStageService,
@@ -418,13 +429,14 @@ class WinterPlugin : JavaPlugin() {
         val snowControl = SnowControl(mapConfigManager, baseDefenseService.rollback) {
             mapStageService.getWorld(sessionImpl.currentStage)
         }
+        mapStageService.registerBlackoutHook("snow_scan", 110) { _, _, _ -> snowControl.reset() }
         mapConfigManager.onSpawnsChanged = setupWandController.visualizer::refresh
-        mapConfigManager.onConfigChanged = { targetWorld ->
+        mapConfigManager.onConfigChanged = { _ ->
             snowControl.reset()
             setupWandController.visualizer.refresh()
             mapStageService.onConfigReloaded()
             baseDefenseService.reloadDestructibles()
-            val world = targetWorld ?: mapStageService.getWorld(sessionImpl.currentStage)
+            val world = mapStageService.getWorld(sessionImpl.currentStage)
             if (world != null) {
                 nabeStationService.syncAnchorsAndRespawn(world, sessionImpl.sessionId)
                 mochiUsuStation.spawn(world, sessionImpl.sessionId)
@@ -592,6 +604,12 @@ class WinterPlugin : JavaPlugin() {
                 }
             }
         )
+        mapStageService.sessionId = { sessionImpl.sessionId }
+        mapStageService.movingAnchors = {
+            snowVehicleService.positions() + baseDefenseService.getBrokenBlocks().map {
+                jp.contest.winter.api.AnchorPoint(it.x.toDouble(), it.y.toDouble(), it.z.toDouble())
+            }
+        }
         sessionImpl.sessionDrops = sessionDrops
         itemCatalog = ItemCatalog(this, skillImpl)
         server.pluginManager.registerEvents(sessionDrops, this)
@@ -620,6 +638,9 @@ class WinterPlugin : JavaPlugin() {
             }
         }
         sessionImpl.onSessionEnded = {
+            hearthVisualService.despawn()
+            dialogStationController.despawnAll()
+            sleepController.despawnFutonInteractions()
             // 敗北・クリア後は味方NPC・こたつ・車両・ダウン状態も撤去し、試合外でのトースト継続を防ぐ
             playerDownedService.resetAll()
             beanMachineGunHandler.resetAll()
@@ -817,6 +838,7 @@ class WinterPlugin : JavaPlugin() {
 
     override fun onDisable() {
         if (::caveGenerator.isInitialized) caveGenerator.close()
+        if (::mapConfigManager.isInitialized) mapConfigManager.close()
         disabling = true
         if (::itemCatalog.isInitialized) itemCatalog.closeAll()
         // 1. 他サービスがまだ有効なうちにセッションを停止（ロビー用ステーションの再生成は行わない）

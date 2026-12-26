@@ -17,7 +17,7 @@ internal class SnowControl(
     private val rollback: WorldBlockRollbackService,
     private val activeWorld: () -> World?
 ) : Listener {
-    private val anchors get() = config.currentConfig.mapAnchors
+    private val anchors get() = config.runtime.mapAnchors
     private val pending = linkedSetOf<Pair<Int, Int>>()
     private var scanning: UUID? = null
 
@@ -26,7 +26,8 @@ internal class SnowControl(
         if (!rollback.tracks(block) && block.world.name !in anchors.worlds.values && block.world != activeWorld()) {
             return false
         }
-        return WorldBlockRules.snowFreeColumn(anchors.zones, block.x, block.z) ||
+        val local = if (rollback.active) config.base(block.location) ?: return false else config.local(block.location)
+        return WorldBlockRules.snowFreeColumn(config.currentConfig.mapAnchors.zones, local.blockX, local.blockZ) ||
             WorldBlockRules.iceBelow(block.getRelative(BlockFace.DOWN).type)
     }
 

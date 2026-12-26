@@ -46,10 +46,11 @@ internal class WorldBlockListener(
 
     private fun locked(block: Block): Boolean {
         val key = WorldBlock(block)
-        if (harvest.waiting(key) || config.hearthRegion.containsBlock(block.x, block.y, block.z)) return true
+        val local = config.base(block.location) ?: return true
+        if (harvest.waiting(key) || config.hearthRegion.containsBlock(local.blockX, local.blockY, local.blockZ)) return true
         fun supports(point: AnchorPoint): Boolean {
             val pos = point.toBlockPos()
-            return block.x == pos.x && block.z == pos.z && block.y in pos.y - 1..pos.y
+            return local.blockX == pos.x && local.blockZ == pos.z && local.blockY in pos.y - 1..pos.y
         }
         return config.currentConfig.mapAnchors.nabePots.any { supports(it.point) } || config.mochiUsus.any(::supports)
     }
@@ -81,8 +82,9 @@ internal class WorldBlockListener(
         if (!event.player.restricted()) return
         val playerPlaced = key in placed
         val zones = config.currentConfig.mapAnchors.zones
+        val pos = config.base(block.location)?.let(jp.contest.winter.api.BlockPos::from) ?: return
         val town = zones[ZoneId.BASE_TOWN]
-        val protected = locked(block) || WorldBlockRules.protectedLog(town, key.pos, block.type)
+        val protected = locked(block) || WorldBlockRules.protectedLog(town, pos, block.type)
         if (!playerPlaced) {
             val zone = config.zoneAt(block.location.add(0.5, 0.5, 0.5))
             val waterAbove = block.type == Material.MAGMA_BLOCK && zone == ZoneId.CAVE &&
@@ -96,7 +98,7 @@ internal class WorldBlockListener(
                 HarvestBreak.NORMAL -> Unit
             }
         }
-        if (!WorldBlockRules.canBreak(zones, key.pos, playerPlaced, protected)) event.isCancelled = true
+        if (!WorldBlockRules.canBreak(zones, pos, playerPlaced, protected)) event.isCancelled = true
     }
 
     private fun tryHarvest(event: BlockBreakEvent, key: WorldBlock): Boolean {

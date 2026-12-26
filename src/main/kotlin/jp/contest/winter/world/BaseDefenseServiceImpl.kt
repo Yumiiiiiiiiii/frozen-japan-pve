@@ -149,8 +149,10 @@ class BaseDefenseServiceImpl(
         return hearthUpgradeConfig
     }
 
+    internal var destructiblesProvider: (() -> DestructiblesConfig)? = null
+
     fun reloadDestructibles() {
-        destructiblesConfig = DestructiblesConfig.load(plugin, config.mapAnchors.barricadeRegions)
+        destructiblesConfig = destructiblesProvider?.invoke() ?: DestructiblesConfig.load(plugin, config.mapAnchors.barricadeRegions)
         repairQueue.materialCostPerBlock = destructiblesConfig.materialCostPerBlock
     }
 
@@ -470,8 +472,11 @@ class BaseDefenseServiceImpl(
 
     override fun getBrokenBlocks(): Set<BlockPos> = repairQueue.getBrokenBlocks()
 
-    fun syncBrokenBlocksToActiveWorld(targetWorld: World) {
-        for (pos in repairQueue.getBrokenBlocks()) {
+    internal fun moveRegistrations(delta: StagePlacement) = repairQueue.move(delta)
+
+    fun syncBrokenBlocksToActiveWorld(targetWorld: World, delta: StagePlacement = StagePlacement(targetWorld.name)) {
+        for (original in repairQueue.getBrokenBlocks()) {
+            val pos = delta.shift(original)
             val block = targetWorld.getBlockAt(pos.x, pos.y, pos.z)
             if (!block.type.isAir) {
                 rollback.beforeReplace(block)
@@ -483,7 +488,7 @@ class BaseDefenseServiceImpl(
 
     override fun syncBrokenBlocksToWorld(stage: SeasonStage) {
         val world = mapStageService.getWorld(stage) ?: return
-        syncBrokenBlocksToActiveWorld(world)
+        syncBrokenBlocksToActiveWorld(world, deltaTo(stage))
     }
 
     fun addRepairMaterial(amount: Int, contributor: UUID? = null): Int {
@@ -647,6 +652,10 @@ class BaseDefenseServiceImpl(
         repairQueue.breakBlock(pos)
     }
 
+    private fun deltaTo(stage: SeasonStage) = mapStageService.stageDelta(
+        (mapStageService as? MapStageServiceImpl)?.activeStage ?: SeasonStage.SHIWASU, stage
+    )
+
     fun restoreAllDestructiblesAcrossWorlds(): Int {
         // 試合中は各ワールドの実際の初期状態を共通ロールバックで復元する。
         if (rollback.active || rollback.pendingRecovery) {
@@ -656,12 +665,13 @@ class BaseDefenseServiceImpl(
         }
         val toRestore = repairQueue.collectAllOriginalAndReset()
         if (toRestore.isEmpty()) return 0
-        val worlds = (SeasonStage.entries.mapNotNull { mapStageService.getWorld(it) } +
-            listOfNotNull(activeWorldProvider()))
-            .distinctBy { it.name }
+        val targets = SeasonStage.entries.mapNotNull { stage ->
+            mapStageService.getWorld(stage)?.let { it to deltaTo(stage) }
+        }.distinct()
         var restoredCount = 0
-        for (world in worlds) {
-            for ((pos, dataString) in toRestore) {
+        for ((world, delta) in targets) {
+            for ((original, dataString) in toRestore) {
+                val pos = delta.shift(original)
                 val block = world.getBlockAt(pos.x, pos.y, pos.z)
                 if (block.blockData.asString == dataString) continue
                 val data = runCatching { Bukkit.createBlockData(dataString) }.getOrNull() ?: continue

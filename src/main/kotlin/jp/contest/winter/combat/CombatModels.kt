@@ -590,9 +590,9 @@ class ZundaZoneTracker(
     fun findContainingZone(worldName: String, x: Double, y: Double, z: Double): ZundaZoneData? =
         zones.firstOrNull { it.contains(worldName, x, y, z) }
 
-    fun migrateWorld(newWorldName: String): List<ZundaZoneData> {
+    fun migrateWorld(newWorldName: String, delta: jp.contest.winter.world.StagePlacement = jp.contest.winter.world.StagePlacement(newWorldName)): List<ZundaZoneData> {
         if (zones.isEmpty()) return emptyList()
-        val migrated = zones.map { it.copy(worldName = newWorldName) }
+        val migrated = zones.map { it.copy(worldName = newWorldName, x = it.x + delta.offsetX, y = it.y + delta.offsetY, z = it.z + delta.offsetZ) }
         zones.clear()
         migrated.forEach { zones.addLast(it) }
         return migrated

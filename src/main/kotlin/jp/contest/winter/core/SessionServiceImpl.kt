@@ -148,12 +148,14 @@ class SessionServiceImpl(
         mapStageService.preTeleportHook = {
             sleepController?.wakeAll()
         }
-        mapStageService.registerBlackoutHook(id = "winter_core_sync", priority = 100) { _, _, targetWorld ->
+        mapStageService.registerBlackoutHook(id = "winter_core_sync", priority = 100) { from, to, targetWorld ->
+            baseDefenseService.moveRegistrations(mapStageService.mapper.delta(from, to))
             if (baseDefenseService.rollback.active) baseDefenseService.rollback.include(targetWorld.uid)
             targetWorld.players.forEach(::syncMiningMode)
             baseDefenseService.syncBrokenBlocksToActiveWorld(targetWorld)
             baseDefenseService.spawnRepairDepotInteraction(targetWorld)
             sleepController?.spawnFutonInteractions(targetWorld, sessionId)
+            (displayFacade as? jp.contest.winter.display.DefaultDisplayFacade)?.translateStations(mapStageService.mapper.delta(from, to))
             displayFacade.respawnAllStationsInWorld(targetWorld, sessionId)
         }
         baseDefenseService.onHearthDefeated = {
@@ -208,6 +210,11 @@ class SessionServiceImpl(
             broadcast("<red>前回のブロック復旧が完了していません。サーバーログを確認してください。</red>")
             return false
         }
+        val missing = SeasonStage.entries.firstOrNull { mapStageService.mapper[it].shifted && mapStageService.getDedicatedWorld(it) == null }
+        if (missing != null) {
+            broadcast("<red>${missing.displayName}の配置先ワールドが未ロードです。</red>")
+            return false
+        }
         beforeSessionStart?.invoke()
         resultLifecycle.cancelPresentation()
         resultReady = false
@@ -216,6 +223,7 @@ class SessionServiceImpl(
         sessionId = newSessionId()
         phase = GamePhase.ACTIVE
         currentStage = SeasonStage.SHIWASU
+        mapStageService.activeStage = currentStage
         remainingSeconds = StageProgressionLogic.initialRemainingSeconds(SeasonStage.SHIWASU, activePresetEntry)
         halfSecondCounter = 0
         sleepNoticeSent = false
@@ -252,7 +260,7 @@ class SessionServiceImpl(
             onlinePlayers.forEachIndexed { index, player ->
                 val spawns = config.mapAnchors.playerSpawns
                 val spawn = if (spawns.isEmpty()) baseDefenseService.hearthRegion.safeRespawnPoint() else spawns[index % spawns.size]
-                if (player.world != startWorld) {
+                if (player.world != startWorld || SeasonStage.entries.any { mapStageService.mapper[it].shifted }) {
                     player.teleport(spawn.toLocation(startWorld))
                 }
                 syncMiningMode(player)
@@ -356,6 +364,7 @@ class SessionServiceImpl(
         mapStageService.releaseAllForceLoadedChunks()
         try {
             onSessionEnded?.invoke(resultPhase)
+            displayFacade.cleanupSessionEntities(sessionId)
         } finally {
             sessionDrops?.cleanup()
         }
@@ -485,11 +494,12 @@ class SessionServiceImpl(
                 .toSet()
             val unsleptIds = StageProgressionLogic.findUnsleptParticipants(onlineParticipantIds, sleepingPlayers)
             if (unsleptIds.isNotEmpty()) {
-                val spawns = config.mapAnchors.playerSpawns
+                val spawns = config.mapAnchors.playerSpawns.ifEmpty { listOf(baseDefenseService.hearthRegion.safeRespawnPoint()) }
+                val from = currentStage
                 mapStageService.participantTeleportOverride = { player, targetWorld ->
                     if (player.uniqueId in unsleptIds) {
                         val idx = Math.floorMod(player.uniqueId.hashCode(), spawns.size)
-                        spawns[idx].toLocation(targetWorld)
+                        mapStageService.mapper.translate(spawns[idx], from, targetStage).toLocation(targetWorld)
                     } else {
                         null
                     }
@@ -512,7 +522,7 @@ class SessionServiceImpl(
                 if (phase != GamePhase.TRANSITIONING) {
                     // 遷移中に敗北・強制終了した場合は試合を再開しない
                     plugin.logger.info("[SessionService] 遷移完了時に phase=$phase のため試合再開をスキップしました。")
-                } else if (targetStage == SeasonStage.RISSHUN && currentStage != targetStage) {
+                } else if (currentStage != targetStage) {
                     phase = GamePhase.ACTIVE
                     combatService.startStageSpawning(currentStage, activePlayerCount())
                 } else if (targetStage == SeasonStage.RISSHUN) {

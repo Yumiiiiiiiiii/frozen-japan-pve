@@ -18,6 +18,21 @@ import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 
 class MapConfigCodecTest {
+    @Test fun legacyOffsetsAndSharedWorldRoundTrip() {
+        val yaml = YamlConfiguration()
+        val anchors = sampleAnchors()
+        MapConfigCodec.writeMapAnchors(yaml, anchors, null)
+        assertTrue(MapConfigCodec.readOffsets(yaml).values.all { it == jp.contest.winter.api.BlockPos(0, 0, 0) })
+        val reference = jp.contest.winter.api.BlockPos(-11, 71, 35)
+        val offsets = SeasonStage.entries.associateWith { jp.contest.winter.api.BlockPos(it.ordinal*1000, -it.ordinal, it.ordinal*50) }
+        MapConfigCodec.writeOffsets(yaml, reference, offsets)
+        val loaded = YamlConfiguration().apply { loadFromString(yaml.saveToString()) }
+        assertEquals(reference, MapConfigCodec.readReference(loaded))
+        assertEquals(offsets, MapConfigCodec.readOffsets(loaded))
+        assertEquals(anchors.worlds, GameConfig.parseMapAnchors(loaded).worlds)
+        assertEquals(anchors.hearth, GameConfig.parseMapAnchors(loaded).hearth)
+    }
+
 
     private fun sampleAnchors(): MapAnchorsConfig = MapAnchorsConfig(
         worlds = SeasonStage.entries.associateWith { "test_world" },

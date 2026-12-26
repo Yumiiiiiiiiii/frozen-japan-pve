@@ -101,8 +101,8 @@ class SnowVehicleService(
         mapStageService.registerBlackoutHook(
             id = "winter_vehicle_sync",
             priority = 60
-        ) { _, _, targetWorld ->
-            handleWorldBlackout(targetWorld)
+        ) { from, to, targetWorld ->
+            handleWorldBlackout(targetWorld, mapStageService.mapper.delta(from, to))
         }
         startScheduler()
     }
@@ -515,11 +515,16 @@ class SnowVehicleService(
         }
     }
 
-    private fun handleWorldBlackout(targetWorld: World) {
+    internal fun positions() = states.values.map { AnchorPoint(it.x, it.y, it.z) }
+
+    private fun handleWorldBlackout(targetWorld: World, delta: StagePlacement) {
         val sessionId = sessionProvider().sessionId
         spawnGarageStation(targetWorld, sessionId)
 
         for ((vehicleId, state) in states) {
+            state.x += delta.offsetX
+            state.y += delta.offsetY
+            state.z += delta.offsetZ
             state.worldName = targetWorld.name
             chunkTickets?.hold("vehicle:$vehicleId", targetWorld, state.x, state.z, 2.5)
             val view = views.getOrPut(vehicleId) { VehicleView(vehicleId, baseDefenseService.rollback) }
@@ -547,7 +552,7 @@ class SnowVehicleService(
         val distSq = player.location.distanceSquared(Location(targetWorld, state.x, state.y, state.z))
         if (distSq > 36.0) return null
 
-        seat.addPassenger(player)
+        if (!seat.addPassenger(player)) return null
         when (seatType) {
             VehicleSeat.DRIVER -> state.mountGraceTicks = VehicleBalance.MOUNT_GRACE_TICKS + 4
             VehicleSeat.PASSENGER -> state.passengerMountGraceTicks = VehicleBalance.MOUNT_GRACE_TICKS + 4

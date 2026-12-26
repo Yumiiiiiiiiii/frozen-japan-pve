@@ -31,7 +31,7 @@ object KotatsuTrapBalance {
  */
 data class KotatsuTrapState(
     val trapId: String,
-    val anchor: AnchorPoint,
+    var anchor: AnchorPoint,
     var worldName: String = "",
     var remainingTicks: Long = KotatsuTrapBalance.TRAP_LIFETIME_TICKS,
     var remainingDurability: Int = KotatsuTrapBalance.MAX_TOTAL_CAPTURES,

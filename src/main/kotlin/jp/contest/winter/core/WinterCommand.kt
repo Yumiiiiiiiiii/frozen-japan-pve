@@ -247,7 +247,7 @@ object WinterCommand {
                     .then(
                         Commands.literal("status")
                             .executes { ctx ->
-                                val r = mapConfigManager.hearthRegion
+                                val r = baseDefenseImpl.hearthRegion
                                 val spec = baseDefenseImpl.currentLevelSpec
                                 val mode = if (mapConfigManager.explicitHearthRegion != null) "明示設定" else "自動フォールバック(3×2×3)"
                                 val req = baseDefenseImpl.getRequiredCostsForNextLevel()
@@ -989,6 +989,9 @@ object WinterCommand {
                 Commands.literal("setup")
                     .requires { WinterPermissions.hasAdmin(it) }
                     .executes { ctx -> openDialogWith(ctx) { setupDialog.openMain(it) } }
+                    .then(stageSetup(mapConfigManager) {
+                        sessionImpl.phase == jp.contest.winter.api.GamePhase.LOBBY && !caveGenerator.busy
+                    })
                     .then(Commands.literal("generate").then(
                         Commands.literal("cave")
                             .executes { ctx -> runAsPlayer(ctx) { caveGenerator.generate(it) } }
@@ -1041,7 +1044,7 @@ object WinterCommand {
                                             .executes { ctx ->
                                                 val p = requirePlayer(ctx) ?: return@executes 0
                                                 val lv = IntegerArgumentType.getInteger(ctx, "lv")
-                                                val targetRegion = mapConfigManager.hearthRegion
+                                                val targetRegion = mapConfigManager.at(p.location).shift(mapConfigManager.hearthRegion)
                                                 val tpl = hearthTemplateManager.captureFromWorld(p.world, lv, targetRegion)
                                                 p.sendMessage(
                                                     miniMessage.deserialize(
@@ -1066,7 +1069,7 @@ object WinterCommand {
                                                         }
                                                         val captureRegion = HearthRegion.fromBox(weResult.box)
                                                         val tpl = hearthTemplateManager.captureFromWorld(p.world, lv, captureRegion)
-                                                        val targetRegion = mapConfigManager.hearthRegion
+                                                        val targetRegion = mapConfigManager.at(p.location).shift(mapConfigManager.hearthRegion)
                                                         val sizeNote = if (tpl.sizeX != targetRegion.sizeX || tpl.sizeY != targetRegion.sizeY || tpl.sizeZ != targetRegion.sizeZ) {
                                                             "\n<yellow>⚠ サイズ差あり: テンプレート ${tpl.formatSize()} vs 大囲炉裏領域 ${targetRegion.formatSize()}。" +
                                                                 "適用時は底面中央（minY揃え・X/Z中央揃え）で配置されます（同サイズ推奨）。</yellow>"
@@ -1141,7 +1144,7 @@ object WinterCommand {
                                                 val p = requirePlayer(ctx) ?: return@executes 0
                                                 val resolved = resolveSelectionOrNotify(p, setupWandController) ?: return@executes 0
                                                 val name = StringArgumentType.getString(ctx, "name")
-                                                mapConfigManager.addDestructibleRegion(name, resolved.box)
+                                                mapConfigManager.addDestructibleRegion(name, mapConfigManager.localBox(p.location, resolved.box))
                                                 val rangeText = WorldEditSelectionBridge.formatBox(resolved.box)
                                                 val providerLabel = miniMessage.escapeTags(resolved.providerLabel)
                                                 p.sendMessage(
@@ -1200,7 +1203,7 @@ object WinterCommand {
                         Commands.literal("spawn")
                             .executes { ctx ->
                                 val player = requirePlayer(ctx) ?: return@executes 0
-                                val anchor = setupDialog.resolveTargetAnchor(player)
+                                val anchor = setupDialog.rawTarget(player)
                                 val loc = anchor.toLocation(player.world)
                                 if (snowVehicleService.spawnVehicle(loc, player) != null) Command.SINGLE_SUCCESS else 0
                             }
@@ -1228,7 +1231,7 @@ object WinterCommand {
                         Commands.literal("status")
                             .executes { ctx ->
                                 val list = snowVehicleService.getAllStates()
-                                val garage = mapConfigManager.garageAnchor
+                                val garage = mapConfigManager.garageAnchor?.let(mapConfigManager.placement::shift)
                                 val garageText = if (garage != null) {
                                     "<green>(${garage.x.toInt()}, ${garage.y.toInt()}, ${garage.z.toInt()})</green>"
                                 } else {
@@ -1416,6 +1419,71 @@ object WinterCommand {
         return player
     }
 
+    private fun stageSetup(manager: MapConfigManager, available: () -> Boolean): com.mojang.brigadier.builder.LiteralArgumentBuilder<CommandSourceStack> {
+        fun info(ctx: CommandContext<CommandSourceStack>): Int {
+            val sender = ctx.source.sender
+            manager.reference?.let { sender.sendMessage(Component.text("師走の基準原点 (${it.x}, ${it.y}, ${it.z})")) }
+            for (stage in SeasonStage.entries) {
+                val p = manager.mapper[stage]
+                val shared = SeasonStage.entries.any { it != stage && manager.mapper[it].worldName == p.worldName }
+                sender.sendMessage(Component.text("${stage.displayName} ${p.worldName} (${p.offsetX}, ${p.offsetY}, ${p.offsetZ}) " +
+                    if (shared) "同一ワールド配置" else "単独配置"))
+            }
+            manager.pairs().forEach { (text, warning) ->
+                sender.sendMessage(Component.text(if (warning) "⚠ 警告 $text" else text))
+            }
+            return 1
+        }
+        fun checkSetup(ctx: CommandContext<CommandSourceStack>): Boolean {
+            if (available()) return true
+            ctx.source.sender.sendMessage(Component.text("試合中・洞窟処理中は変更できません。"))
+            return false
+        }
+        val root = Commands.literal("stage").then(Commands.literal("info").executes(::info))
+        val origin = Commands.literal("origin")
+        val offset = Commands.literal("offset")
+        val tp = Commands.literal("tp")
+        val names = SeasonStage.entries.associateBy { it.name.lowercase() } +
+            mapOf("shiwatsu" to SeasonStage.SHIWASU, "setsbun" to SeasonStage.SETSUBUN)
+        for ((name, stage) in names) {
+            origin.then(Commands.literal(name).executes { ctx ->
+                val player = requirePlayer(ctx) ?: return@executes 0
+                if (!checkSetup(ctx)) return@executes 0
+                val pos = jp.contest.winter.api.BlockPos.from(player.location)
+                val base = if (stage == SeasonStage.SHIWASU) pos else manager.reference
+                if (base == null) {
+                    player.sendMessage(Component.text("先に /winter setup stage origin shiwasu を実行してください。"))
+                    return@executes 0
+                }
+                manager.configure(stage, player.world.name, pos.copy(x = pos.x-base.x, y = pos.y-base.y, z = pos.z-base.z), base)
+                info(ctx)
+            })
+            tp.then(Commands.literal(name).executes { ctx ->
+                val player = requirePlayer(ctx) ?: return@executes 0
+                if (!checkSetup(ctx)) return@executes 0
+                val world = Bukkit.getWorld(manager.mapper[stage].worldName)
+                if (world == null) {
+                    player.sendMessage(Component.text("対象ワールドが未ロードです。"))
+                    return@executes 0
+                }
+                val point = manager.mapper.toStagePoint(manager.hearthRegion.safeRespawnPoint(), stage)
+                player.teleportAsync(point.toLocation(world))
+                1
+            })
+            val dz = Commands.argument("dz", IntegerArgumentType.integer(-60000000, 60000000)).executes { ctx ->
+                if (!checkSetup(ctx)) return@executes 0
+                fun int(key: String) = IntegerArgumentType.getInteger(ctx, key)
+                manager.configure(stage, StringArgumentType.getString(ctx, "world"),
+                    jp.contest.winter.api.BlockPos(int("dx"), int("dy"), int("dz")))
+                info(ctx)
+            }
+            val dy = Commands.argument("dy", IntegerArgumentType.integer(-4096, 4096)).then(dz)
+            val dx = Commands.argument("dx", IntegerArgumentType.integer(-60000000, 60000000)).then(dy)
+            offset.then(Commands.literal(name).then(Commands.argument("world", StringArgumentType.string()).then(dx)))
+        }
+        return root.then(origin).then(offset).then(tp)
+    }
+
     private fun setupSetHearthPos(
         ctx: CommandContext<CommandSourceStack>,
         setupDialog: SetupDialog,
@@ -1423,7 +1491,7 @@ object WinterCommand {
         isPos1: Boolean
     ): Int {
         val p = requirePlayer(ctx) ?: return 0
-        val anchor = setupDialog.resolveTargetAnchor(p)
+        val anchor = setupDialog.rawTarget(p)
         val pos = anchor.toBlockPos()
         if (isPos1) {
             mapConfigManager.setHearthPos1(p.uniqueId, pos)
@@ -1476,7 +1544,7 @@ object WinterCommand {
             )
             return 0
         }
-        val region = HearthRegion.fromBox(resolved.box)
+        val region = HearthRegion.fromBox(mapConfigManager.localBox(p.location, resolved.box))
         val providerLabel = miniMessage.escapeTags(resolved.providerLabel)
         if (region.isOversized() && !forceConfirm) {
             val confirmed = mapConfigManager.consumePendingOversizeHearth(p.uniqueId, region)
@@ -1517,7 +1585,7 @@ object WinterCommand {
             "dashboard" -> mapConfigManager.setDashboard(anchor, p.world)
             "garage" -> mapConfigManager.setGarage(anchor, p.world)
             "thermometer" -> mapConfigManager.setThermometer(anchor, p.world)
-            "lobby" -> mapConfigManager.setLobbySpawn(anchor)
+            "lobby" -> mapConfigManager.setLobbySpawn(setupDialog.rawTarget(p))
             "base_spawn" -> mapConfigManager.setBaseSpawn(anchor)
         }
         p.sendMessage(
@@ -1585,7 +1653,7 @@ object WinterCommand {
         val p = requirePlayer(ctx) ?: return 0
         if (target == "nabe" || target == "mochi_usu") {
             val kind = PointKind.entries.first { it.key == target }
-            val loc = p.location
+            val loc = mapConfigManager.local(p.location)
             val point = AnchorPoint(loc.x, loc.y, loc.z, loc.yaw)
             if (!mapConfigManager.addCookingStation(kind, point, p.world)) {
                 p.sendMessage(miniMessage.deserialize("<red>この位置にはすでに調理設備があります。</red>"))
@@ -1597,7 +1665,7 @@ object WinterCommand {
             mapConfigManager.addFuton(anchor, p.world)
             p.sendMessage(miniMessage.deserialize("<green>布団を追加しました ${anchor.coordinates()}</green>"))
         } else if (target == PointKind.ENEMY_WAYPOINT.key) {
-            val loc = p.location
+            val loc = mapConfigManager.local(p.location)
             mapConfigManager.addSpawn(PointKind.ENEMY_WAYPOINT, AnchorPoint(loc.x, loc.y, loc.z, loc.yaw))
             p.sendMessage(miniMessage.deserialize("<green>敵の中継地点を登録しました。</green>"))
         } else {
@@ -1627,7 +1695,7 @@ object WinterCommand {
     ): Int {
         val p = requirePlayer(ctx) ?: return 0
         val resolved = resolveSelectionOrNotify(p, wandController) ?: return 0
-        mapConfigManager.setZone(zoneId, resolved.box)
+        mapConfigManager.setZone(zoneId, mapConfigManager.localBox(p.location, resolved.box))
         val rangeText = WorldEditSelectionBridge.formatBox(resolved.box)
         val providerLabel = miniMessage.escapeTags(resolved.providerLabel)
         p.sendMessage(

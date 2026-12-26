@@ -127,7 +127,11 @@ class SetupWandController(
         return BoundingBox3i.of(p1.x, p1.y, p1.z, p2.x, p2.y, p2.z)
     }
 
+    private var areaPlacement = jp.contest.winter.world.StagePlacement("")
+    private var pointPlacement = jp.contest.winter.world.StagePlacement("")
+
     fun previewDestructibles(player: Player) {
+        areaPlacement = configManager.at(player.location)
         destructiblePreviewTicks = 20 // 10tick * 20 = 10秒
         destructiblePreviewWorldName = player.world.name
         player.sendMessage(mm.deserialize("<aqua>[Setup]</aqua> 破壊＆自動修復エリアを10秒間パーティクル表示します。"))
@@ -137,18 +141,19 @@ class SetupWandController(
         if (!available()) return
         clearPreviewLabels()
         previewOwner = player.uniqueId
+        pointPlacement = configManager.at(player.location)
         visualizer.start(player, 20)
         val world = player.world
-        val anchors = configManager.currentConfig.mapAnchors
+        val anchors = pointPlacement.project(configManager.currentConfig).mapAnchors
         val points = mutableListOf<Pair<String, Location>>()
 
         points.add("<gold>大囲炉裏</gold>" to anchors.hearth.toLocation(world))
         points.add("<yellow>修復資材置き場</yellow>" to anchors.repairDepot.toLocation(world))
         configManager.dashboardAnchor?.let {
-            points.add("<aqua>拠点管理盤</aqua>" to it.toLocation(world))
+            points.add("<aqua>拠点管理盤</aqua>" to pointPlacement.shift(it).toLocation(world))
         }
         configManager.garageAnchor?.let {
-            points.add("<aqua>拠点車庫</aqua>" to it.toLocation(world))
+            points.add("<aqua>拠点車庫</aqua>" to pointPlacement.shift(it).toLocation(world))
         }
         points.add("<white>ロビー待機所</white>" to anchors.lobbySpawn.toLocation(world))
         anchors.playerSpawns.firstOrNull()?.let {
@@ -165,6 +170,7 @@ class SetupWandController(
         }
 
         for ((label, loc) in points) {
+            if (!world.isChunkLoaded(loc.blockX shr 4, loc.blockZ shr 4)) continue
             val entity = world.spawn(loc.clone().add(0.0, 1.5, 0.0), TextDisplay::class.java) { display ->
                 display.text(mm.deserialize(label))
                 display.backgroundColor = Color.fromARGB(100, 15, 23, 42)
@@ -202,7 +208,7 @@ class SetupWandController(
             val world = destructiblePreviewWorldName?.let { Bukkit.getWorld(it) }
             if (world != null) {
                 configManager.namedDestructibles.forEach { reg ->
-                    renderBoxEdges(world, reg.box, Particle.FLAME)
+                    renderBoxEdges(world, areaPlacement.shift(reg.box), Particle.FLAME)
                 }
             }
         }
@@ -212,7 +218,7 @@ class SetupWandController(
             pointsPreviewTicks--
             val world = pointsPreviewWorldName?.let { Bukkit.getWorld(it) }
             if (world != null) {
-                val anchors = configManager.currentConfig.mapAnchors
+                val anchors = pointPlacement.project(configManager.currentConfig).mapAnchors
                 world.spawnParticle(Particle.FLAME, anchors.hearth.toLocation(world).add(0.0, 0.8, 0.0), 4, 0.15, 0.4, 0.15, 0.01)
                 anchors.nabePots.forEach {
                     world.spawnParticle(Particle.HAPPY_VILLAGER, it.point.toLocation(world).add(0.0, 0.8, 0.0), 4, 0.2, 0.3, 0.2, 0.01)

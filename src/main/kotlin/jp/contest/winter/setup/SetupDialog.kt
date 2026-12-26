@@ -30,7 +30,9 @@ class SetupDialog(
     private fun hasAdmin(player: Player): Boolean =
         player.isOp || player.hasPermission("winter.admin")
 
-    fun resolveTargetAnchor(player: Player): AnchorPoint {
+    fun resolveTargetAnchor(player: Player) = configManager.at(player.location).local(rawTarget(player))
+
+    fun rawTarget(player: Player): AnchorPoint {
         val targetBlock = player.getTargetBlockExact(6)
         return if (targetBlock != null && !targetBlock.type.isAir) {
             AnchorPoint(
@@ -57,7 +59,7 @@ class SetupDialog(
         else "<green>(${a.x.toInt()},${a.y.toInt()},${a.z.toInt()})</green>"
 
     fun addSpawn(player: Player, kind: PointKind) {
-        val loc = player.location
+        val loc = configManager.local(player.location)
         val point = AnchorPoint(loc.x, loc.y, loc.z, loc.yaw).centered()
         val reason = configManager.spawns.exclusion(point, configManager.currentConfig.mapAnchors, configManager.hearthRegion)
         configManager.addSpawn(kind, point)
@@ -226,7 +228,7 @@ class SetupDialog(
                 openStations(p)
             },
             btn("<white>ロビー待機所</white> ${fmt(a.lobbySpawn)}", "<gray>ロビースポーンを設定</gray>") { p ->
-                val loc = resolveTargetAnchor(p)
+                val loc = rawTarget(p)
                 configManager.setLobbySpawn(loc)
                 notifySaved(p, "ロビー待機所", loc)
                 openStations(p)
@@ -319,7 +321,7 @@ class SetupDialog(
             btn("<aqua>${zone.displayName} (${zone.name})</aqua>", "<gray>選択範囲を温度ゾーンとして保存</gray>") { p ->
                 val sel = resolveSelectionOrNotify(p)
                 if (sel != null) {
-                    configManager.setZone(zone, sel.box)
+                    configManager.setZone(zone, configManager.localBox(p.location, sel.box))
                     val rangeText = WorldEditSelectionBridge.formatBox(sel.box)
                     val providerLabel = mm.escapeTags(sel.providerLabel)
                     p.playSound(p.location, Sound.ENTITY_EXPERIENCE_ORB_PICKUP, 0.8f, 1.2f)
@@ -358,7 +360,7 @@ class SetupDialog(
                 val sel = resolveSelectionOrNotify(p)
                 if (sel != null) {
                     val name = "area_${configManager.namedDestructibles.size + 1}"
-                    configManager.addDestructibleRegion(name, sel.box)
+                    configManager.addDestructibleRegion(name, configManager.localBox(p.location, sel.box))
                     val rangeText = WorldEditSelectionBridge.formatBox(sel.box)
                     val providerLabel = mm.escapeTags(sel.providerLabel)
                     p.playSound(p.location, Sound.BLOCK_WOOD_PLACE, 0.8f, 1.2f)
@@ -501,7 +503,7 @@ class SetupDialog(
             onDone(player)
             return
         }
-        val region = HearthRegion.fromBox(resolved.box)
+        val region = HearthRegion.fromBox(configManager.localBox(player.location, resolved.box))
         val providerLabel = mm.escapeTags(resolved.providerLabel)
         if (region.isOversized()) {
             confirmOversizeHearthRegion(player, region, providerLabel, onDone)
