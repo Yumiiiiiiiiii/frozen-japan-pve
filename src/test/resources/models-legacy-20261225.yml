@@ -1,0 +1,312 @@
+# BetterModel 連携設定（モデルID・ボーン名・アニメーション名）
+# すべての値は assets/bettermodel/{enemies,props}/*.bbmodel および docs/bettermodel-inventory.md の実データに完全一致。
+
+auto-deploy-models: true
+# 展開先の上書き。相対パスはサーバーの plugins ディレクトリ基準。
+# model-deploy-path: BetterModel/models
+
+enemy-bindings:
+  BANDIT:
+    variants:
+      - model-id: winter_bandit
+        weight: 50
+      - model-id: winter_bandit_firewood
+        weight: 25
+      - model-id: winter_bandit_food
+        weight: 25
+  SNOW_ONI:
+    model-id: yukioni
+  # 雪鬼の子分は専用 .bbmodel 未収録のため空文字（既存 Stray バニラ表示へフォールバック）
+  ONI_MINION:
+    model-id: ""
+
+prop-bindings:
+  oni_snow_boulder: giant_snowball
+  mochi_projectile_roasted: yakimochi
+  mochi_projectile_fresh: mochi_in_mouth
+  mochi_tether_splat: mochi_foot_splat
+  zunda_splat: zunda_splat
+  repair_depot: firewood_bundle
+  # 以下は専用 .bbmodel 未収録のため既定で空文字（既存 BlockDisplay / ItemDisplay 表示を使用）
+  hearth: ""
+  nabe_pot: ""
+  kotatsu_trap: ""
+  karakuri_snowman: ""
+  rescue_dog: ""
+  snow_vehicle: ""
+
+enemies:
+  winter_bandit:
+    model-id: winter_bandit
+    mouth-bone: mouth_center
+    mouth-forward-bone: mouth_forward
+    mouth-hit-radius: 0.85
+    animations:
+      idle: idle
+      walk: walk
+      run: run
+      attack: attack
+      attack_heavy: attack_heavy
+      hurt: hurt
+      knockback: knockback
+      stun: stun
+      mochi_stuck: mochi_stuck
+      mochi_hot: mochi_hot
+      zunda_stuck: zunda_stuck
+      mouth_open_start: mouth_open_start
+      mouth_open_loop: mouth_open_loop
+      mouth_open_end: mouth_open_end
+      mochi_mouth_hit: mochi_mouth_hit
+      mochi_choke_loop: mochi_choke_loop
+      mochi_spit: mochi_spit
+      mochi_recover: mochi_recover
+      blown_away: blown_away
+      recover: recover
+      defeat: defeat
+
+  winter_bandit_firewood:
+    model-id: winter_bandit_firewood
+    mouth-bone: mouth_center
+    mouth-forward-bone: mouth_forward
+    mouth-hit-radius: 0.85
+    animations:
+      idle: idle
+      walk: walk
+      run: run
+      attack: attack
+      attack_heavy: attack_heavy
+      hurt: hurt
+      knockback: knockback
+      stun: stun
+      mochi_stuck: mochi_stuck
+      mochi_hot: mochi_hot
+      zunda_stuck: zunda_stuck
+      mouth_open_start: mouth_open_start
+      mouth_open_loop: mouth_open_loop
+      mouth_open_end: mouth_open_end
+      mochi_mouth_hit: mochi_mouth_hit
+      mochi_choke_loop: mochi_choke_loop
+      mochi_spit: mochi_spit
+      mochi_recover: mochi_recover
+      drop_special: drop_firewood
+      state_unloaded: state_unloaded
+      state_loaded: state_loaded
+      blown_away: blown_away
+      recover: recover
+      defeat: defeat
+
+  winter_bandit_food:
+    model-id: winter_bandit_food
+    mouth-bone: mouth_center
+    mouth-forward-bone: mouth_forward
+    mouth-hit-radius: 0.85
+    animations:
+      idle: idle
+      walk: walk
+      run: run
+      attack: attack
+      attack_heavy: attack_heavy
+      hurt: hurt
+      knockback: knockback
+      stun: stun
+      mochi_stuck: mochi_stuck
+      mochi_hot: mochi_hot
+      zunda_stuck: zunda_stuck
+      mouth_open_start: mouth_open_start
+      mouth_open_loop: mouth_open_loop
+      mouth_open_end: mouth_open_end
+      mochi_mouth_hit: mochi_mouth_hit
+      mochi_choke_loop: mochi_choke_loop
+      mochi_spit: mochi_spit
+      mochi_recover: mochi_recover
+      drop_special: drop_food
+      found_food: found_food
+      state_unloaded: state_unloaded
+      blown_away: blown_away
+      recover: recover
+      defeat: defeat
+
+  winter_bandit_sled:
+    model-id: winter_bandit_sled
+    mouth-bone: mouth_center
+    mouth-forward-bone: mouth_forward
+    mouth-hit-radius: 0.85
+    animations:
+      idle: idle
+      walk: walk
+      run: run
+      pull_idle: pull_idle
+      pull_start: pull_start
+      pull_walk: pull_walk
+      pull_run: pull_run
+      pull_stop: pull_stop
+      pull_struggle: pull_struggle
+      release_rope: release_rope
+      fall_down: fall_down
+      attack: attack
+      attack_heavy: attack_heavy
+      hurt: hurt
+      stun: stun
+      mochi_stuck: mochi_stuck
+      mochi_hot: mochi_hot
+      zunda_stuck: zunda_stuck
+      mouth_open_start: mouth_open_start
+      mouth_open_loop: mouth_open_loop
+      mouth_open_end: mouth_open_end
+      mochi_mouth_hit: mochi_mouth_hit
+      mochi_choke_loop: mochi_choke_loop
+      mochi_spit: mochi_spit
+      mochi_recover: mochi_recover
+      defeat: defeat
+
+  bandit_sled:
+    model-id: bandit_sled
+    animations:
+      idle: idle
+      walk: move
+      run: move_fast
+      shake: shake
+      brake: brake
+      hurt: hit
+      overturn: overturn
+      unload: unload
+      blown_away: blown_away
+      state_empty: state_empty
+      state_some: state_some
+      state_full: state_full
+
+  # AGENTS.md §5 により冬熊の通常湧きは廃止。デバッグ・将来の拡張用に登録のみ維持。
+  winter_bear:
+    model-id: winter_bear
+    mouth-bone: mouth_center
+    mouth-forward-bone: mouth_forward
+    mouth-hit-radius: 0.85
+    animations:
+      idle: idle
+      idle_sniff: idle_sniff
+      walk: walk
+      run: run
+      roar: roar
+      stand_up: stand_up
+      attack: attack_left
+      attack_right: attack_right
+      attack_both: attack_both
+      charge_start: charge_start
+      charge_loop: charge_loop
+      charge_end: charge_end
+      hurt: hurt
+      knockback: knockback
+      mochi_stuck: mochi_stuck
+      mochi_nose: mochi_nose
+      mochi_mouth_hit: mochi_mouth_hit
+      mochi_hot: mochi_hot
+      blown_away: blown_away
+      defeat: defeat
+
+  yukioni:
+    model-id: yukioni
+    mouth-bone: mouth_center
+    mouth-forward-bone: mouth_forward
+    mouth-hit-radius: 2.75
+    # yukioni モデルは基準身長約6.76ブロック。scale=1.5 で約10.14ブロックに拡大し、ベース Zombie 当たり判定も合わせる。
+    scale: 1.5
+    entity-scale-override: 5.1
+    animations:
+      spawn: spawn_roar
+      spawn_start: spawn_start
+      spawn_emerge: spawn_emerge
+      idle: idle
+      walk: walk
+      run: run
+      attack: attack_slam
+      attack_heavy: attack_double_slam
+      attack_left: attack_left
+      attack_right: attack_right
+      attack_sweep: attack_sweep
+      stomp: stomp
+      jump_start: roar_start
+      jump_air: attack_slam
+      jump_land: stomp
+      snowball_throw: snowball_throw
+      roar_start: roar_start
+      roar_loop: roar_loop
+      roar_end: roar_end
+      hurt: hurt
+      hurt_heavy: hurt_heavy
+      knockback: knockback
+      stagger: stagger
+      stun: stun_loop
+      mochi_stuck: mochi_stuck
+      mochi_hot: mochi_hot
+      zunda_stuck: zunda_stuck
+      mouth_open_start: mouth_open_start
+      mouth_open_loop: mouth_open_loop
+      mouth_open_end: mouth_open_end
+      mochi_mouth_hit: mochi_mouth_hit
+      mochi_cheeks_expand: mochi_cheeks_expand
+      mochi_choke_start: mochi_choke_start
+      mochi_choke_loop: mochi_choke_loop
+      mochi_spit: mochi_spit
+      mochi_stagger: mochi_stagger
+      mochi_recover: mochi_recover
+      blown_away: blown_away
+      defeat: defeat_start
+      defeat_end: defeat_end
+
+props:
+  giant_snowball:
+    model-id: giant_snowball
+    animations:
+      idle: idle
+      spin: spin
+      burst: burst
+
+  yakimochi:
+    model-id: yakimochi
+    animations:
+      idle: idle
+      land: land
+
+  mochi_in_mouth:
+    model-id: mochi_in_mouth
+    animations:
+      idle: idle
+      land: land
+
+  mochi_foot_splat:
+    model-id: mochi_foot_splat
+    animations:
+      idle: idle
+      land: land
+
+  mochi_stretched:
+    model-id: mochi_stretched
+    animations:
+      idle: idle
+      land: land
+
+  zunda_splat:
+    model-id: zunda_splat
+    animations:
+      idle: idle
+      land: land
+
+  firewood_bundle:
+    model-id: firewood_bundle
+    animations: {}
+
+  furoshiki_food:
+    model-id: furoshiki_food
+    animations: {}
+
+  loot_sack:
+    model-id: loot_sack
+    animations: {}
+
+  rice_bale:
+    model-id: rice_bale
+    animations: {}
+
+  bandit_mallet:
+    model-id: bandit_mallet
+    animations: {}

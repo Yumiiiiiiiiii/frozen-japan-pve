@@ -1,8 +1,10 @@
 package jp.contest.winter.display.bettermodel
 
 import jp.contest.winter.api.EnemyType
+import org.bukkit.configuration.file.YamlConfiguration
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertNotNull
+import org.junit.jupiter.api.Assertions.assertNull
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
 import java.io.File
@@ -139,5 +141,76 @@ class ModelConfigAndInventoryTest {
                 )
             }
         }
+    }
+
+    private fun bundledYaml(): YamlConfiguration =
+        YamlConfiguration.loadConfiguration(File("src/main/resources/config/models.yml"))
+
+    @Test
+    fun `old server models yml without oni_minion definition still resolves the minion model`() {
+        val old = bundledYaml().apply {
+            set("enemies.oni_minion", null)
+            set("props.rescue_dog", null)
+            set("prop-bindings.zunda_splat", null)
+            set("enemies.yukioni.animations.jump_start", null)
+            set("enemies.yukioni.scale", 2.0)
+        }
+        assertNull(ModelConfigLoader.loadFromYaml(old).resolveEnemyBinding(EnemyType.ONI_MINION))
+
+        val filled = ModelConfigLoader.fillMissingDefaults(old, bundledYaml())
+        val cfg = ModelConfigLoader.loadFromYaml(old)
+
+        assertEquals(loadProjectModelConfig().enemies["oni_minion"], cfg.resolveEnemyBinding(EnemyType.ONI_MINION))
+        assertEquals("zunda_splat", cfg.resolveBoundProp("zunda_splat")?.modelId)
+        assertNotNull(cfg.props["rescue_dog"])
+        assertNotNull(cfg.enemies["yukioni"]?.animation("jump_start"))
+        assertEquals(2.0, cfg.enemies["yukioni"]?.scale)
+        assertTrue("enemies.oni_minion" in filled)
+    }
+
+    @Test
+    fun `real models yml from 2026-12-25 gets the minion and rescue dog models`() {
+        val legacy = YamlConfiguration.loadConfiguration(File("src/test/resources/models-legacy-20261225.yml"))
+        assertNull(ModelConfigLoader.loadFromYaml(legacy).resolveEnemyBinding(EnemyType.ONI_MINION))
+
+        ModelConfigLoader.fillMissingDefaults(legacy, bundledYaml())
+        val cfg = ModelConfigLoader.loadFromYaml(legacy)
+
+        assertEquals("oni_minion", cfg.resolveEnemyBinding(EnemyType.ONI_MINION)?.modelId)
+        assertEquals("rescue_dog", cfg.resolveBoundProp("rescue_dog")?.modelId)
+        // 今も空の割り当て(アイテムモデルで表示するもの)は空のまま。
+        assertNull(cfg.resolveBoundProp("hearth"))
+    }
+
+    @Test
+    fun `filling defaults keeps intentionally disabled and replaced models`() {
+        val custom = bundledYaml().apply {
+            set("enemy-bindings.ONI_MINION.model-id", "")
+            set("enemy-bindings.BANDIT", "winter_bandit")
+            set("enemies.yukioni.model-id", "custom_oni")
+            set("enemies.yukioni.animations", null)
+        }
+
+        assertEquals(emptyList<String>(), ModelConfigLoader.fillMissingDefaults(custom, bundledYaml()))
+        val cfg = ModelConfigLoader.loadFromYaml(custom)
+
+        assertNull(cfg.resolveEnemyBinding(EnemyType.ONI_MINION))
+        assertEquals("winter_bandit", cfg.resolveEnemyBinding(EnemyType.BANDIT)?.modelId)
+        assertEquals(emptyMap<String, String>(), cfg.enemies["yukioni"]?.animations)
+    }
+
+    @Test
+    fun `every binding has a definition and every bbmodel file is registered`() {
+        val cfg = loadProjectModelConfig()
+        for ((type, binding) in cfg.enemyBindings) {
+            for ((modelId, _) in binding.variants) assertTrue(modelId in cfg.enemies, "$type -> $modelId")
+        }
+        for ((key, modelId) in cfg.propBindings) assertTrue(modelId in cfg.props, "$key -> $modelId")
+
+        fun files(dir: String) = File("assets/bettermodel/$dir").listFiles { f -> f.extension == "bbmodel" }!!
+            .map { it.nameWithoutExtension }.toSet()
+        // bbmodel を追加したら models.yml にも定義する。
+        assertEquals(files("enemies"), cfg.enemies.values.map { it.modelId }.toSet())
+        assertEquals(files("props"), cfg.props.values.map { it.modelId }.toSet())
     }
 }

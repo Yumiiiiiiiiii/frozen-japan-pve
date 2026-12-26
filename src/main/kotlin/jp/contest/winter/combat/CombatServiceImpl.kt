@@ -123,6 +123,8 @@ class CombatServiceImpl(
         val homeLocation: Location,
         val profile: EnemyProfile = EnemyProfile.resolve(type, null),
         var desiredModel: EnemyModelDefinition? = null,
+        /** この個体でモデルを表示できなかったことがある。 */
+        var modelFellBack: Boolean = false,
         val modelAttach: EnemyModelAttachState = EnemyModelAttachState(),
         var lastNameplate: String? = null,
         var boulderCooldownTicks: Long = CombatBalance.SNOW_ONI_BOULDER_INITIAL_COOLDOWN_TICKS,
@@ -608,14 +610,21 @@ class CombatServiceImpl(
         val def = state.desiredModel
         if (def == null || !modelBridge.isAvailable) {
             state.modelAttach.giveUp()
-            warnModelFallback(state)
+            warnModelFallback(mob, state, if (def == null) "モデル定義が無い(models.yml を確認)" else "BetterModel が利用できない")
             return
         }
         if (!tryAttachEnemyModel(modelBridge, mob, def.modelId, enemySettings[state.profile].scale.toFloat())) {
             val loaded = modelBridge.isModelLoaded(def.modelId)
             state.modelAttach.failed(loaded)
-            if (!loaded || state.modelAttach.givenUp) warnModelFallback(state)
+            if (!loaded) warnModelFallback(mob, state, "BetterModel に未読込(1秒ごとに再確認)")
+            else if (state.modelAttach.givenUp) {
+                warnModelFallback(mob, state, "適用に${EnemyModelAttachState.MAX_FAILURES}回失敗したため打ち切り")
+            }
             return
+        }
+        if (state.modelFellBack) {
+            state.modelFellBack = false
+            plugin.logger.info("敵モデル '${def.modelId}' の再適用に成功しました(uuid=${mob.uniqueId})。")
         }
         state.modelAttach.succeeded()
         state.modelDef = def
@@ -634,10 +643,16 @@ class CombatServiceImpl(
         }
     }
 
-    private fun warnModelFallback(state: EnemyRuntimeState) {
-        val key = state.desiredModel?.modelId ?: state.type.name
-        if (warnedModelFallbacks.add(key)) {
-            plugin.logger.warning("敵モデル '$key' を表示できないため、バニラ表示を使用します。")
+    private fun warnModelFallback(mob: LivingEntity, state: EnemyRuntimeState, reason: String) {
+        val modelId = state.desiredModel?.modelId
+        val key = modelId ?: state.type.name
+        state.modelFellBack = true
+        if (warnedModelFallbacks.add("$key|$reason")) {
+            plugin.logger.warning(
+                "敵モデル '$key' を表示できないため、バニラ表示を使用します。理由=$reason, uuid=${mob.uniqueId}, " +
+                    "読込済み=${modelId != null && modelBridge.isModelLoaded(modelId)}, " +
+                    "Tracker=${modelBridge.hasEntityModel(mob.uniqueId)}"
+            )
         }
     }
 

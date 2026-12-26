@@ -1,6 +1,7 @@
 package jp.contest.winter.display.bettermodel
 
 import jp.contest.winter.api.EnemyType
+import org.bukkit.configuration.ConfigurationSection
 import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.plugin.java.JavaPlugin
 import java.io.File
@@ -124,10 +125,67 @@ object ModelConfigLoader {
                     runCatching { yaml.save(file) }
                 }
             }
+            // 保存の後で補う。補った値はファイルへ書き戻さない。
+            plugin.getResource(ModelConfig.RESOURCE_PATH)?.bufferedReader(StandardCharsets.UTF_8)?.use { reader ->
+                val filled = fillMissingDefaults(yaml, YamlConfiguration.loadConfiguration(reader))
+                if (filled.isNotEmpty()) {
+                    plugin.logger.info("models.yml に無い設定を同梱の既定値で補いました: ${filled.joinToString()}")
+                }
+            }
             return loadFromYaml(yaml, plugin.logger::warning)
         }
         val stream = plugin.getResource(ModelConfig.RESOURCE_PATH) ?: return ModelConfig.EMPTY
         return InputStreamReader(stream, StandardCharsets.UTF_8).use { loadFromReader(it) }
+    }
+
+    /**
+     * `models.yml` は初回起動時にしか配置されないため、後から追加したモデルの定義は古いファイルに無い。
+     * 無い項目と、旧版の空の仮割り当てを [defaults] から補い、補ったパスを返す。ほかの値は変えない。
+     * モデルを使わない場合は、定義(`enemies.<id>` / `props.<id>`)を残したまま割り当てを空文字にする。
+     */
+    fun fillMissingDefaults(yaml: YamlConfiguration, defaults: YamlConfiguration): List<String> {
+        val filled = mutableListOf<String>()
+        fun copy(path: String) {
+            val section = defaults.getConfigurationSection(path)
+            if (section == null) {
+                yaml.set(path, defaults.get(path))
+            } else {
+                for ((key, value) in section.getValues(true)) {
+                    if (value !is ConfigurationSection) yaml.set("$path.$key", value)
+                }
+            }
+            filled += path
+        }
+        // 旧版は専用モデルが無い間、割り当てを空文字にしていた。その定義も無いファイルは現在の割り当てへ直す。
+        // 定義があるのに空文字なら、管理者が無効にしたものとして残す。
+        for ((root, leaf, definitions) in listOf(
+            Triple("enemy-bindings", ".model-id", "enemies"),
+            Triple("prop-bindings", "", "props")
+        )) {
+            for (name in defaults.getConfigurationSection(root)?.getKeys(false).orEmpty()) {
+                val path = "$root.$name$leaf"
+                val bundled = defaults.getString(path)?.takeIf { it.isNotBlank() } ?: continue
+                if (yaml.getString(path) == "" && !yaml.contains("$definitions.$bundled")) copy(path)
+            }
+        }
+        for (root in listOf("enemy-bindings", "prop-bindings", "enemies", "props")) {
+            val names = defaults.getConfigurationSection(root)?.getKeys(false) ?: continue
+            for (name in names) {
+                val path = "$root.$name"
+                if (!yaml.contains(path)) {
+                    copy(path)
+                    continue
+                }
+                // 同じモデルを指す定義には、後から増えたアニメーションだけを足す。
+                if (root != "enemies" && root != "props") continue
+                if ((yaml.getString("$path.model-id") ?: name) != (defaults.getString("$path.model-id") ?: name)) continue
+                val clips = defaults.getConfigurationSection("$path.animations")?.getKeys(false) ?: continue
+                for (clip in clips) {
+                    if (!yaml.contains("$path.animations.$clip")) copy("$path.animations.$clip")
+                }
+            }
+        }
+        return filled
     }
 
     fun loadFromReader(reader: Reader): ModelConfig =
