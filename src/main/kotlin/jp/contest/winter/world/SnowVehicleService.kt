@@ -1151,8 +1151,10 @@ class SnowVehicleService(
     }
 
     @EventHandler
-    fun onQuit(event: PlayerQuitEvent) {
-        val state = findVehicleWithOccupant(event.player.uniqueId) ?: return
-        dismountOccupant(state, event.player.uniqueId, safeTeleport = false)
+    fun onQuit(event: PlayerQuitEvent) = releaseOccupant(event.player.uniqueId)
+
+    internal fun releaseOccupant(id: UUID) {
+        val state = findVehicleWithOccupant(id) ?: return
+        dismountOccupant(state, id, safeTeleport = false)
     }
 }

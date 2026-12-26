@@ -12,10 +12,11 @@ internal object EnemyTactics {
     const val CHASE_RANGE = 24.0
     const val LOST_SIGHT_TICKS = 80L
     const val DISCOVERY_SOUND_TICKS = 80L
-    const val MELEE_STAGGER_TICKS = 40L
+    const val FLINCH_IMMUNITY_TICKS = 80L
+    const val BOSS_FLINCH_IMMUNITY_TICKS = 140L
+    const val ROASTED_FLINCH_TICKS = 8L
     const val BOSS_BLOWAWAY_TICKS = 240L
     const val SHOCKWAVE_COOLDOWN_MS = 6_000L
-    const val SHOCKWAVE_RANGE = 5.5
     const val STALL_DISTANCE = 0.45
     const val BEAN_WINDOW_TICKS = 50L
 
@@ -109,10 +110,12 @@ internal class EnemyActionClock(private val boss: Boolean) {
         private set
 
     private var started = 0L
-    private var ends = 0L
+    var endsAtTick = 0L
+        private set
     private var strike: EnemyStrike? = null
     private var nextBlowaway = 0L
-    private var nextMeleeStagger = 0L
+    var flinchImmunityUntilTick = 0L
+        private set
     private var beanHits = 0
     private var firstBeanAt = 0L
 
@@ -127,29 +130,49 @@ internal class EnemyActionClock(private val boss: Boolean) {
         strike = move
         strikePhase = StrikePhase.WINDUP
         started = now
-        ends = now + move.duration
+        endsAtTick = now + move.duration
     }
 
-    fun impact(now: Long, blownAway: Boolean): Boolean {
+    fun resistsFlinch(now: Long): Boolean = now < flinchImmunityUntilTick ||
+        state == EnemyActionState.ATTACKING && (boss || strike?.let { now - started >= it.hitTick } == true)
+
+    fun impact(now: Long, blownAway: Boolean, flinchTicks: Long = if (boss) 26L else 18L): Boolean {
         if (state == EnemyActionState.MOUTH_STUFFED_STUN || state == EnemyActionState.BLOWN_AWAY ||
             state == EnemyActionState.RECOVERING || (!blownAway && state == EnemyActionState.KNOCKBACK) ||
             (!blownAway && state == EnemyActionState.JUMPING)) return false
-        if (blownAway && boss && now < nextBlowaway) return false
-        if (blownAway && boss) nextBlowaway = now + EnemyTactics.BOSS_BLOWAWAY_TICKS
-        set(if (blownAway) EnemyActionState.BLOWN_AWAY else EnemyActionState.KNOCKBACK)
-        ends = now + if (blownAway) {
-            if (boss) 88L else 40L
+        if (!blownAway && resistsFlinch(now)) return false
+        if (blownAway) {
+            if (boss && now < nextBlowaway) return false
+            startBlownAway(now)
         } else {
-            if (boss) 26L else 18L
+            set(EnemyActionState.KNOCKBACK)
+            endsAtTick = now + flinchTicks
+            flinchImmunityUntilTick = now + if (boss) EnemyTactics.BOSS_FLINCH_IMMUNITY_TICKS else EnemyTactics.FLINCH_IMMUNITY_TICKS
         }
         return true
     }
 
-    fun meleeImpact(now: Long): Boolean {
-        if (now < nextMeleeStagger || !impact(now, false)) return false
-        nextMeleeStagger = now + EnemyTactics.MELEE_STAGGER_TICKS
-        return true
+    fun shockwave(now: Long): Boolean {
+        val playBlownAway = !boss || (now >= nextBlowaway && state != EnemyActionState.BLOWN_AWAY)
+        if (playBlownAway) {
+            startBlownAway(now)
+        } else {
+            set(EnemyActionState.KNOCKBACK)
+            endsAtTick = now + MochiShockwave.STEERING_LOCK_TICKS
+        }
+        return playBlownAway
     }
+
+    private fun startBlownAway(now: Long) {
+        if (boss) nextBlowaway = now + EnemyTactics.BOSS_BLOWAWAY_TICKS
+        set(EnemyActionState.BLOWN_AWAY)
+        endsAtTick = now + if (boss) 88L else 40L
+    }
+
+    fun stuffMouth() = set(EnemyActionState.MOUTH_STUFFED_STUN)
+
+    fun roastedHit(now: Long, damageAndCanFlinch: () -> Boolean): Boolean =
+        damageAndCanFlinch() && impact(now, blownAway = false, flinchTicks = EnemyTactics.ROASTED_FLINCH_TICKS)
 
     fun beanImpact(now: Long): Boolean {
         if (beanHits == 0 || now - firstBeanAt >= EnemyTactics.BEAN_WINDOW_TICKS) {
@@ -169,11 +192,11 @@ internal class EnemyActionClock(private val boss: Boolean) {
             strikePhase = StrikePhase.RECOVERY
             hit()
         }
-        if (now < ends) return
+        if (now < endsAtTick) return
         when (state) {
             EnemyActionState.BLOWN_AWAY -> {
                 set(if (boss) EnemyActionState.NORMAL else EnemyActionState.RECOVERING)
-                ends = now + 36L
+                endsAtTick = now + 36L
             }
             EnemyActionState.ATTACKING, EnemyActionState.KNOCKBACK, EnemyActionState.RECOVERING ->
                 set(EnemyActionState.NORMAL)

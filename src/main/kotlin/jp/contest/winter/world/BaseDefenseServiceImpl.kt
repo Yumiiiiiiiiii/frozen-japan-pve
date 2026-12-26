@@ -99,7 +99,7 @@ class BaseDefenseServiceImpl(
     private var lastHearthDamagedMillis: Long = 0L
 
     var onHearthDefeated: (() -> Unit)? = null
-    var onBarricadeBroken: ((brokenCount: Int) -> Unit)? = null
+    internal var onStructureBroken: ((category: BaseStructureCategory, brokenCount: Int) -> Unit)? = null
     var onHearthDanger: ((hp: Double, maxHp: Double) -> Unit)? = null
     var onHearthLevelUp: ((newLevel: Int, spec: HearthLevelSpec, isDebug: Boolean) -> Unit)? = null
     var onHearthUpgradesReloaded: (() -> Unit)? = null
@@ -183,7 +183,10 @@ class BaseDefenseServiceImpl(
         autoRepairTask = null
     }
 
+    internal var isSessionPaused: () -> Boolean = { false }
+
     override fun damageHearth(amount: Double, cause: String?) {
+        if (isSessionPaused()) return
         if (amount > 0.0) {
             lastHearthDamagedMillis = System.currentTimeMillis()
         }
@@ -194,6 +197,7 @@ class BaseDefenseServiceImpl(
     }
 
     fun tickHearthPassiveRegen(intervalSeconds: Double = 0.5, nowMillis: Long = System.currentTimeMillis()) {
+        if (isSessionPaused()) return
         val spec = currentLevelSpec
         if (spec.passiveRegenPerSec <= 0.0 || hearthHp <= 0.0 || hearthHp >= hearthMaxHp) return
         val delayMillis = spec.passiveRegenCombatDelaySec.coerceAtLeast(0) * 1000L
@@ -229,6 +233,11 @@ class BaseDefenseServiceImpl(
             applyLevelSpecAfterChange(outcome.newLevel, heal = true, isDebug = false)
         }
         return outcome
+    }
+
+    internal fun reconcileUpgradeCosts() {
+        val newLevel = hearthUpgradeTracker.completeIfSatisfied(getRequiredCostsForNextLevel()) ?: return
+        applyLevelSpecAfterChange(newLevel, heal = true, isDebug = false)
     }
 
     internal fun deliverBinchotan(player: Player, available: Int): BinchotanDelivery {
@@ -342,11 +351,7 @@ class BaseDefenseServiceImpl(
         val center = pos.toLocation(world).add(0.5, 0.5, 0.5)
         world.spawnParticle(Particle.BLOCK, center, 14, 0.25, 0.25, 0.25, 0.05, particleData)
         world.playSound(center, Sound.BLOCK_WOOD_BREAK, 1.0f, 0.9f)
-        val now = System.currentTimeMillis()
-        if (now - lastBarricadeToastMillis >= 5_000L) {
-            lastBarricadeToastMillis = now
-            onBarricadeBroken?.invoke(repairQueue.brokenCount)
-        }
+        notifyStructureBroken(particleData.material)
         return true
     }
 
@@ -393,14 +398,15 @@ class BaseDefenseServiceImpl(
             world.playSound(center, originalData.soundGroup.breakSound, 1.0f, 0.9f)
         }
 
-        if (trackInRepairQueue) {
-            val now = System.currentTimeMillis()
-            if (now - lastBarricadeToastMillis >= 5_000L) {
-                lastBarricadeToastMillis = now
-                onBarricadeBroken?.invoke(repairQueue.brokenCount)
-            }
-        }
+        if (trackInRepairQueue) notifyStructureBroken(originalData.material)
         return true
+    }
+
+    private fun notifyStructureBroken(material: Material) {
+        val now = System.currentTimeMillis()
+        if (now - lastBarricadeToastMillis < 5_000L) return
+        lastBarricadeToastMillis = now
+        onStructureBroken?.invoke(BaseStructureCategory.classify(material), repairQueue.brokenCount)
     }
 
     /**

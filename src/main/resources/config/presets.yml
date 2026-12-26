@@ -3,6 +3,9 @@
 
 default-preset: STANDARD
 
+# 全員退出時に試合を一時停止し、登録済み参加者の再接続を待つ秒数
+empty-session-grace-seconds: 60
+
 events:
   gate-negotiation:
     enabled: true

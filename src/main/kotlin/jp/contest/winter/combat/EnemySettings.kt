@@ -4,7 +4,8 @@ import jp.contest.winter.api.EnemyType
 import org.bukkit.attribute.Attribute
 import org.bukkit.configuration.file.YamlConfiguration
 import org.bukkit.entity.LivingEntity
-import org.bukkit.plugin.java.JavaPlugin
+import java.nio.file.Files
+import java.nio.file.Path
 
 internal data class EnemyStats(
     val maxHp: Double,
@@ -24,6 +25,10 @@ internal data class EnemyStats(
             attribute.baseValue = maxHp * multiplier
             entity.health = (attribute.value * healthFraction).coerceIn(0.01, attribute.value)
         }
+        applyNonHealthAttributes(entity)
+    }
+
+    fun applyNonHealthAttributes(entity: LivingEntity) {
         entity.getAttribute(Attribute.ATTACK_DAMAGE)?.baseValue = attackDamage
         entity.getAttribute(Attribute.MOVEMENT_SPEED)?.baseValue = walkSpeed
         entity.getAttribute(Attribute.KNOCKBACK_RESISTANCE)?.baseValue = knockbackResistance
@@ -51,18 +56,21 @@ internal enum class EnemyProfile(val key: String, val defaults: EnemyStats) {
     }
 }
 
-internal class EnemySettings(private val profiles: Map<EnemyProfile, EnemyStats> = emptyMap()) {
+internal class EnemySettings(
+    private val profiles: Map<EnemyProfile, EnemyStats> = emptyMap(),
+    val spawning: PlayerCountScaler = PlayerCountScaler()
+) {
     operator fun get(profile: EnemyProfile) = profiles[profile] ?: profile.defaults
 
     companion object {
         const val FILE_NAME = "enemies.yml"
 
-        fun load(plugin: JavaPlugin): EnemySettings {
-            val file = plugin.dataFolder.resolve(FILE_NAME)
-            if (!file.exists()) plugin.saveResource(FILE_NAME, false)
-            val yaml = YamlConfiguration()
-            file.reader(Charsets.UTF_8).use { yaml.load(it) }
-            return parse(yaml)
+        fun read(file: Path, resources: ClassLoader): String {
+            if (Files.notExists(file)) {
+                Files.createDirectories(file.parent)
+                checkNotNull(resources.getResourceAsStream(FILE_NAME)).use { Files.copy(it, file) }
+            }
+            return Files.readString(file)
         }
 
         fun parse(yaml: YamlConfiguration) = EnemySettings(EnemyProfile.entries.associateWith { profile ->
@@ -87,6 +95,31 @@ internal class EnemySettings(private val profiles: Map<EnemyProfile, EnemyStats>
                 fallbackScale = number("fallback-scale", defaults.fallbackScale * scale / defaults.scale, 0.0625, 16.0)
                     .coerceIn(0.0625, 16.0)
             )
-        })
+        }, parseSpawning(yaml))
+
+        private fun parseSpawning(yaml: YamlConfiguration): PlayerCountScaler {
+            val defaults = PlayerCountScaler()
+            fun number(key: String, fallback: Number, min: Double, max: Double): Double {
+                val path = "spawning-scaling.$key"
+                if (!yaml.contains(path)) return fallback.toDouble()
+                val value = (yaml.get(path) as? Number)?.toDouble()
+                require(value != null && value in min..max) { "$path は $min 以上 $max 以下の数値を指定してください。" }
+                return value
+            }
+            fun integer(key: String, fallback: Int, min: Int): Int {
+                val value = number(key, fallback, min.toDouble(), Int.MAX_VALUE.toDouble())
+                require(value == value.toInt().toDouble()) { "spawning-scaling.$key は整数を指定してください。" }
+                return value.toInt()
+            }
+            return PlayerCountScaler(
+                waveSizePerExtraPlayer = number("wave-size-per-extra-player", defaults.waveSizePerExtraPlayer, 0.0, Int.MAX_VALUE.toDouble()),
+                intervalReductionPerPlayer = number("spawn-interval-reduction-per-player", defaults.intervalReductionPerPlayer, 0.0, 1.0),
+                minIntervalMultiplier = number("min-spawn-interval-multiplier", defaults.minIntervalMultiplier, 0.01, 1.0),
+                maxConcurrentBase = integer("max-concurrent-base", defaults.maxConcurrentBase, 1),
+                maxConcurrentPerExtraPlayer = integer("max-concurrent-per-extra-player", defaults.maxConcurrentPerExtraPlayer, 0),
+                maxConcurrentHardCap = integer("max-concurrent-hard-cap", defaults.maxConcurrentHardCap, 1),
+                minionExtraPerTwoPlayers = integer("snow-oni-minion-extra-per-two-players", defaults.minionExtraPerTwoPlayers, 0)
+            )
+        }
     }
 }

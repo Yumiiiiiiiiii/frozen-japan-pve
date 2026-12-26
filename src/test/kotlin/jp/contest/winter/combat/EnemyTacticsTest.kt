@@ -133,14 +133,59 @@ class EnemyTacticsTest {
         assertEquals(EnemyActionState.NORMAL, enemy.state)
 
         enemy.attack(EnemyStrike.HEAVY, 112)
-        assertTrue(enemy.meleeImpact(120))
+        assertTrue(enemy.impact(120, blownAway = false))
         enemy.tick(123, hit)
         enemy.tick(132, hit)
         enemy.tick(138, hit)
         assertEquals(1, hits)
         assertEquals(EnemyActionState.NORMAL, enemy.state)
-        assertFalse(enemy.meleeImpact(159))
-        assertTrue(enemy.meleeImpact(160))
+        assertFalse(enemy.impact(199, blownAway = false))
+        assertTrue(enemy.impact(200, blownAway = false))
+    }
+
+    @Test
+    fun `焼き餅の初撃は怯ませて耐性中の追撃はダメージを通し攻撃を維持する`() {
+        val clock = EnemyActionClock(boss = false)
+        var health = 30
+        val hit = { health -= 5; health > 0 }
+        assertTrue(clock.roastedHit(0, hit))
+        assertEquals(EnemyActionState.KNOCKBACK, clock.state)
+        assertEquals(80L, clock.flinchImmunityUntilTick)
+        clock.tick(8)
+        clock.attack(EnemyStrike.HEAVY, 10)
+        assertFalse(clock.roastedHit(11, hit))
+        assertFalse(clock.roastedHit(12, hit))
+        assertEquals(15, health)
+        assertEquals(EnemyActionState.ATTACKING, clock.state)
+        var strikes = 0
+        clock.tick(21) { strikes++ }
+        assertEquals(1, strikes)
+        clock.tick(30)
+        assertTrue(clock.roastedHit(80, hit))
+    }
+
+    @Test
+    fun `雪鬼の攻撃中と野盗の攻撃後半を守り切り札は怯み耐性を貫通する`() {
+        val boss = EnemyActionClock(boss = true)
+        boss.attack(EnemyStrike.LEFT, 0)
+        assertFalse(boss.impact(1, blownAway = false))
+        boss.tick(20)
+        assertTrue(boss.impact(21, blownAway = false))
+        assertEquals(161L, boss.flinchImmunityUntilTick)
+        assertTrue(boss.shockwave(22))
+        assertEquals(EnemyActionState.BLOWN_AWAY, boss.state)
+        boss.tick(110)
+        boss.set(EnemyActionState.MOUTH_OPEN)
+        assertTrue(boss.resistsFlinch(111))
+        boss.stuffMouth()
+        assertEquals(EnemyActionState.MOUTH_STUFFED_STUN, boss.state)
+
+        val bandit = EnemyActionClock(boss = false)
+        bandit.attack(EnemyStrike.LIGHT, 0)
+        assertFalse(bandit.impact(6, blownAway = false))
+        var strikes = 0
+        bandit.tick(6) { strikes++ }
+        assertEquals(1, strikes)
     }
 
     @Test

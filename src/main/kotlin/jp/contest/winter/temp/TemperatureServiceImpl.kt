@@ -50,7 +50,6 @@ import org.bukkit.event.player.PlayerGameModeChangeEvent
 import org.bukkit.event.player.PlayerInputEvent
 import org.bukkit.event.player.PlayerInteractEntityEvent
 import org.bukkit.event.player.PlayerItemConsumeEvent
-import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.event.player.PlayerMoveEvent
 import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.inventory.EquipmentSlot
@@ -582,7 +581,11 @@ class TemperatureServiceImpl(
         Bukkit.getPlayer(playerId)?.let { it.freezeTicks = 0 }
     }
 
+    internal var activeParticipantsProvider: (() -> List<Player>)? = null
+    internal var isSessionPaused: () -> Boolean = { false }
+
     private fun tickLoop() {
+        if (isSessionPaused()) return
         tickCounter++
         val activeSession = sessionService.phase == GamePhase.ACTIVE
         val participants = sessionService.getParticipants()
@@ -735,14 +738,18 @@ class TemperatureServiceImpl(
     }
 
     private fun currentRequiredRescueTicks(): Long {
-        val participants = sessionService.getParticipants()
-        val onlineParticipants = if (participants.isEmpty()) {
-            Bukkit.getOnlinePlayers().map { it.uniqueId }.toSet()
-        } else {
-            Bukkit.getOnlinePlayers().map { it.uniqueId }.filter { it in participants }.toSet()
+        val online = activeParticipantsProvider?.invoke() ?: Bukkit.getOnlinePlayers()
+        val unableToAct = online.count { it.uniqueId in frozenStates || downedCheckProvider(it.uniqueId) }
+        return TemperatureLogic.requiredRescueTicks(online.size, unableToAct)
+    }
+
+    internal fun reevaluateFrozenRescues() {
+        val required = currentRequiredRescueTicks()
+        for (player in activeParticipantsProvider?.invoke().orEmpty()) {
+            val state = frozenStates[player.uniqueId] ?: continue
+            if (state.frozenElapsedTicks >= required) requestTownAssociationRescue(player)
+            else updateSosTextIfDirty(player.uniqueId, state)
         }
-        val frozenCount = onlineParticipants.count { it in frozenStates }
-        return TemperatureLogic.requiredRescueTicks(onlineParticipants.size, frozenCount)
     }
 
     private fun emitGeothermalSteam(world: World) {
@@ -1054,31 +1061,17 @@ class TemperatureServiceImpl(
     }
 
     @EventHandler
-    fun onQuit(event: PlayerQuitEvent) {
-        handWarmers.remove(event.player.uniqueId)
-        despawnFrozenVisuals(event.player.uniqueId)
-    }
+    fun onQuit(event: PlayerQuitEvent) = clearDepartingPlayer(event.player)
 
-    /**
-     * 氷漬け中に切断したプレイヤーが再接続した場合、氷座席・氷塊・救助判定を再生成する。
-     * セッション外であれば状態ごと破棄して透明拘束を防ぐ。
-     * SessionServiceImpl のワールド合流テレポート後に生成するため 2tick 遅延させる。
-     */
-    @EventHandler
-    fun onJoin(event: PlayerJoinEvent) {
-        val playerId = event.player.uniqueId
-        if (!isFrozen(playerId)) return
-        val phase = sessionService.phase
-        if (phase != GamePhase.ACTIVE && phase != GamePhase.TRANSITIONING) {
-            resetPlayerState(playerId)
-            return
-        }
-        Bukkit.getScheduler().runTaskLater(plugin, Runnable {
-            val player = Bukkit.getPlayer(playerId) ?: return@Runnable
-            val state = frozenStates[playerId] ?: return@Runnable
-            if (frozenEntities.containsKey(playerId)) return@Runnable
-            spawnFrozenVisuals(player, state)
-        }, 2L)
+    internal fun clearDepartingPlayer(player: Player) {
+        val id = player.uniqueId
+        handWarmers.remove(id)
+        if (frozenStates.remove(id) == null) return
+        despawnFrozenVisuals(id)
+        bodyTemperatures[id] = TemperatureLogic.NORMAL_THAW_BODY_TEMP
+        lastBodyTempDeltas.remove(id)
+        warningToastSent.remove(id)
+        player.freezeTicks = 0
     }
 
     private companion object {

@@ -31,6 +31,7 @@ import org.bukkit.block.data.type.Door
 import org.bukkit.block.data.type.Bed
 import org.bukkit.block.data.type.Piston
 import org.bukkit.event.world.StructureGrowEvent
+import kotlin.random.Random
 
 internal class WorldBlockListener(
     private val config: MapConfigManager,
@@ -138,9 +139,11 @@ internal class WorldBlockListener(
     }
 
     private fun reward(player: Player, item: ItemId, count: Int) {
+        val location = player.location
         player.inventory.addItem(skills.createItem(item, count)).values.forEach {
-            player.world.dropItem(player.location, it)
+            player.world.dropItem(location, it)
         }
+        player.playSound(location, Sound.ENTITY_ITEM_PICKUP, 0.75f, 1.05f + Random.nextFloat() * 0.30f)
     }
 
     @EventHandler(priority = HIGHEST, ignoreCancelled = true)

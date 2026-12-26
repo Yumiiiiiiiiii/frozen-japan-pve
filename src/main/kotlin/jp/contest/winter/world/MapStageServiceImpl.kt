@@ -67,6 +67,18 @@ class MapStageServiceImpl(
      * 強制移行時の未就寝者送還などで特定プレイヤーの移動先を上書きする一時コールバック。
      */
     var participantTeleportOverride: ((Player, World) -> Location?)? = null
+    internal var transitionPlayers: () -> Collection<Player> = { Bukkit.getOnlinePlayers() }
+    private var blackoutPaused = false
+    private var deferredBlackout: Runnable? = null
+
+    internal fun setBlackoutPaused(paused: Boolean) {
+        blackoutPaused = paused
+        if (!paused) {
+            val resume = deferredBlackout
+            deferredBlackout = null
+            resume?.run()
+        }
+    }
 
     override fun onEnable() {
         val anchorsFile = File(plugin.dataFolder, GameConfig.MAP_ANCHORS_RESOURCE_PATH)
@@ -77,8 +89,7 @@ class MapStageServiceImpl(
     }
 
     override fun onDisable() {
-        pendingBlackoutTask?.cancel()
-        pendingBlackoutTask = null
+        cancelPendingTransition()
         stopCherryParticles()
         releaseAllForceLoadedChunks()
         isTransitioning = false
@@ -94,9 +105,10 @@ class MapStageServiceImpl(
      * @return 待機中の遷移を破棄した場合 true
      */
     fun cancelPendingTransition(): Boolean {
-        val task = pendingBlackoutTask ?: return false
-        task.cancel()
+        if (pendingBlackoutTask == null && deferredBlackout == null) return false
+        pendingBlackoutTask?.cancel()
         pendingBlackoutTask = null
+        deferredBlackout = null
         participantTeleportOverride = null
         isTransitioning = false
         return true
@@ -211,6 +223,12 @@ class MapStageServiceImpl(
         }
     }
 
+    internal fun retainLoadedSpawnChunk(world: World, x: Int, z: Int) {
+        if (!world.isChunkLoaded(x, z) || world.isChunkForceLoaded(x, z)) return
+        world.setChunkForceLoaded(x, z, true)
+        forceLoadedChunks.getOrPut(world.name) { linkedSetOf() }.add(x to z)
+    }
+
     fun releaseAllForceLoadedChunks() {
         for ((worldName, chunks) in forceLoadedChunks) {
             val world = Bukkit.getWorld(worldName) ?: continue
@@ -309,7 +327,7 @@ class MapStageServiceImpl(
                     applyWorldEnvironment(targetWorld, targetStage)
 
                     val override = participantTeleportOverride
-                    for (player in Bukkit.getOnlinePlayers()) {
+                    for (player in transitionPlayers()) {
                         val savedVelocity = player.velocity.clone()
                         val customDest = override?.invoke(player, targetWorld)
                         val destination = customDest ?: Location(
@@ -346,8 +364,11 @@ class MapStageServiceImpl(
         val fadeInTicks = 10
         val stayTicks = fadeStayTicks
         val fadeOutTicks = fadeExitTicks
-        hudService.playScreenFade(Bukkit.getOnlinePlayers(), fadeStyle, fadeInTicks, stayTicks, fadeOutTicks)
-        pendingBlackoutTask = Bukkit.getScheduler().runTaskLater(plugin, executeBlackout, fadeInTicks.toLong())
+        hudService.playScreenFade(transitionPlayers(), fadeStyle, fadeInTicks, stayTicks, fadeOutTicks)
+        pendingBlackoutTask = Bukkit.getScheduler().runTaskLater(plugin, Runnable {
+            pendingBlackoutTask = null
+            if (blackoutPaused) deferredBlackout = executeBlackout else executeBlackout.run()
+        }, fadeInTicks.toLong())
     }
 
     private val fadeStayTicks = 20

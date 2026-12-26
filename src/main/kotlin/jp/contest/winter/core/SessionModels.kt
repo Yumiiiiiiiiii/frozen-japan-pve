@@ -30,7 +30,8 @@ enum class UnsleptTimeoutPolicy {
  */
 data class CoreRuntimeSettings(
     val sleepNoticeRemainingSeconds: Int = 40,
-    val unsleptTimeoutPolicy: UnsleptTimeoutPolicy = UnsleptTimeoutPolicy.STAY_IN_PLACE
+    val unsleptTimeoutPolicy: UnsleptTimeoutPolicy = UnsleptTimeoutPolicy.STAY_IN_PLACE,
+    val emptyGraceSeconds: Int = 60
 ) {
     companion object {
         fun load(plugin: JavaPlugin): CoreRuntimeSettings {
@@ -39,7 +40,8 @@ data class CoreRuntimeSettings(
             val yaml = YamlConfiguration.loadConfiguration(file)
             return CoreRuntimeSettings(
                 sleepNoticeRemainingSeconds = yaml.getInt("sleep-notice-remaining-seconds", 40).coerceAtLeast(0),
-                unsleptTimeoutPolicy = UnsleptTimeoutPolicy.fromString(yaml.getString("unslept-timeout-policy"))
+                unsleptTimeoutPolicy = UnsleptTimeoutPolicy.fromString(yaml.getString("unslept-timeout-policy")),
+                emptyGraceSeconds = yaml.getInt("empty-session-grace-seconds", 60).coerceAtLeast(1)
             )
         }
     }
