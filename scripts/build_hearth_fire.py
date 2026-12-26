@@ -221,6 +221,22 @@ def cold_cores():
                    {"model": {"type": "minecraft:model", "model": f"winter:item/prop/{name}"}})
 
 
+def single_log():
+    """炉の周りに並べる薪1本。hearth_core_1 の1本目(胴と両端)を原点に寄せて使う。"""
+    models = ASSETS / "models" / "item" / "prop"
+    core = json.loads((models / "hearth_core_1.json").read_text(encoding="utf-8"))
+    elements = []
+    for element in core["elements"][:3]:
+        moved = dict(element)
+        for key in ("from", "to"):
+            x, y, z = element[key]
+            moved[key] = [x, round(y - 2.0, 4), round(z + 4.95, 4)]
+        elements.append(moved)
+    write_json(models / "hearth_log.json", {**core, "elements": elements})
+    write_json(ASSETS / "items" / "prop" / "hearth_log.json",
+               {"model": {"type": "minecraft:model", "model": "winter:item/prop/hearth_log"}})
+
+
 def main():
     face = {"uv": [0, 0, 16, 16], "texture": "#0"}
     fixed = {"display": {"fixed": {"rotation": [0, 0, 0], "translation": [0, 8, 0], "scale": [1, 1, 1]}}}
@@ -233,6 +249,7 @@ def main():
             emit(f"hearth_flame_{suffix}_{palette_name}", flame_strip(intensity, palette), (W, H),
                  frametime, flame_model)
     cold_cores()
+    single_log()
     for state, frametime in (("hot", 5), ("dim", 9), ("ash", 1)):
         model = {"elements": [{"from": [0, 0, 0], "to": [16, 0.5, 16], "shade": False,
                                "light_emission": 0 if state == "ash" else (15 if state == "hot" else 7),
