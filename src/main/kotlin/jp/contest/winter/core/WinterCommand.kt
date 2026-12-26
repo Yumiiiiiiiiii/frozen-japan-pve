@@ -1022,25 +1022,13 @@ object WinterCommand {
                     .then(stageSetup(mapConfigManager) {
                         sessionImpl.phase == jp.contest.winter.api.GamePhase.LOBBY && !caveGenerator.busy
                     })
-                    .then(Commands.literal("generate").then(
-                        Commands.literal("cave")
-                            .executes { ctx -> runAsPlayer(ctx) { caveGenerator.generate(it) } }
-                            .then(Commands.argument("length", IntegerArgumentType.integer())
-                                .executes { ctx -> runAsPlayer(ctx) {
-                                    caveGenerator.generate(it, IntegerArgumentType.getInteger(ctx, "length"))
-                                } }
-                                .then(Commands.argument("seed", LongArgumentType.longArg())
-                                    .executes { ctx -> runAsPlayer(ctx) {
-                                        caveGenerator.generate(it, IntegerArgumentType.getInteger(ctx, "length"), LongArgumentType.getLong(ctx, "seed"))
-                                    } }
-                                )
-                            )
-                    ))
+                    .then(Commands.literal("generate").then(caveGeneration(caveGenerator)))
                     .then(Commands.literal("undo").then(
                         Commands.literal("cave").executes { ctx -> runAsPlayer(ctx, caveGenerator::undo) }
                     ))
                     .then(Commands.literal("sync").then(
-                        Commands.literal("cave").executes { ctx -> runAsPlayer(ctx, caveGenerator::sync) }
+                        Commands.literal("cave").executes { ctx -> runAsPlayer(ctx) { caveGenerator.sync(it) } }
+                            .then(Commands.literal("force").executes { ctx -> runAsPlayer(ctx) { caveGenerator.sync(it, force = true) } })
                     ))
                     .then(Commands.literal("visualize").apply {
                         executes { ctx -> openDialogWith(ctx) { setupWandController.visualize(it) } }
@@ -1050,7 +1038,8 @@ object WinterCommand {
                             })
                         }
                     })
-                    .then(pointCommand("list", mapConfigManager))
+                    .then(pointCommand("list", mapConfigManager)
+                        .then(Commands.literal("cave").executes { caveGenerator.listCaves(it.source.sender) }))
                     .then(pointCommand("remove", mapConfigManager))
                     .then(
                         pointCommand("clear", mapConfigManager).then(
@@ -1632,6 +1621,21 @@ object WinterCommand {
             )
         )
         return Command.SINGLE_SUCCESS
+    }
+
+    private fun caveGeneration(service: CaveGeneratorService) = Commands.literal("cave").apply {
+        fun run(ctx: CommandContext<CommandSourceStack>, args: Int, force: Boolean) = runAsPlayer(ctx) { player ->
+            val length = if (args > 0) IntegerArgumentType.getInteger(ctx, "length") else 60
+            if (args == 2) service.generate(player, length, LongArgumentType.getLong(ctx, "seed"), force)
+            else service.generate(player, length, force = force)
+        }
+        fun force(args: Int) = Commands.literal("force").executes { run(it, args, true) }
+        executes { run(it, 0, false) }
+        then(force(0))
+        then(Commands.argument("length", IntegerArgumentType.integer())
+            .executes { run(it, 1, false) }.then(force(1))
+            .then(Commands.argument("seed", LongArgumentType.longArg())
+                .executes { run(it, 2, false) }.then(force(2))))
     }
 
     private fun pointCommand(action: String, manager: MapConfigManager) = Commands.literal(action).apply {

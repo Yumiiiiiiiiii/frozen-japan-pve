@@ -1,5 +1,6 @@
 package jp.contest.winter.combat
 
+import jp.contest.winter.core.springDisplay
 import jp.contest.winter.display.PropModels
 import jp.contest.winter.api.EnemyType
 import jp.contest.winter.api.HudService
@@ -211,6 +212,7 @@ class BeanMachineGunHandler(
     }
 
     override fun onPrimaryUse(player: Player, itemStack: ItemStack): Boolean {
+        if (sessionService.springDisplay) return true
         val id = player.uniqueId
         if (temperatureService.isFrozen(id) || sessionService.isSleeping(id)) {
             burstTracker.stop(id)

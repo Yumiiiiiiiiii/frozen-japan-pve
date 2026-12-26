@@ -36,7 +36,8 @@ import kotlin.math.sin
  */
 class NabeStationView(
     val stationId: String,
-    val anchor: AnchorPoint
+    val anchor: AnchorPoint,
+    private val spring: Boolean = false
 ) {
     private val mm = MiniMessage.miniMessage()
 
@@ -182,6 +183,10 @@ class NabeStationView(
     }
 
     private fun buildPlateComponent(state: NabeState, prediction: String): Component {
+        if (spring) {
+            val name = state.completedItemId?.displayName ?: "大鍋"
+            return Component.text(name, NamedTextColor.GOLD)
+        }
         val headerLine = if (state.stirWindowActive) {
             mm.deserialize("<gold><bold>[! 今混ぜろ！]</bold></gold>\n")
         } else if (state.completed) {

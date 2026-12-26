@@ -46,7 +46,8 @@ part('side_gap',156,9,7,'','side')
 ;['repair','damage','snow','dog','sleep','goal'].forEach((id,i)=>part('side_'+id,156,i===5?12:9,7,icons[i]+['修復資材','破損箇所','カラクリ雪だるま','救助犬','就寝','目標'][i],'side'))
 for(const [id,label,title,color] of [
  ['base_town','拠点','山麓の町（拠点）','#3dc48c'],['mountain','雪山','雪山エリア','#7cc3e8'],
- ['bridge_river','大橋','凍河の大橋','#4da6ff'],['city','市街地','凍てついた市街地','#f05a28'],['field','雪原','雪原','#94a3b8']]){
+ ['bridge_river','大橋','凍河の大橋','#4da6ff'],['city','市街地','凍てついた市街地','#f05a28'],['field','雪原','雪原','#94a3b8'],
+ ['cave','洞窟','極寒の採掘洞窟','#a78bfa']]){
  part('zone_'+id,31,11,9,at(1,7,pin)+label,'pill','padding-left:6px;--tint:'+color+';--fg:#182d34')
  part('side_zone_'+id,156,9,7,pin+'現在地：'+title,'side location','--tint:'+color)
 }

@@ -14,6 +14,7 @@ PREVIEW = ROOT / "docs/ui-mockups/phase1_debug_preview.png"
 DIALOG_CODES = range(0xe900, 0xf800)
 ACTION_CODES = range(0xf800, 0xf900)
 ACTION_EXTRAS = ("action_warm", "warmer", "beans")
+ZONE_EXTRAS = ("zone_cave", "side_zone_cave")
 BOOK_MARKS = {
     "book_ready": ("\ue814", [
         "..####..", ".######.", "#####.##", "####.###", "#.#.####", "##.#####", ".######.", "..####..",
@@ -72,6 +73,8 @@ def build(recipes_only=False):
     ids = iter(DIALOG_CODES)
     # カイロ枠などを追加しても、既存の Dialog 差し替え帯の番号を維持する。
     action_ids = iter(ACTION_CODES)
+    # ?????????????????????
+    zone_ids = iter(reversed(DIALOG_CODES))
     glyphs = {}
     existing = {}
     if recipes_only:
@@ -274,7 +277,7 @@ internal val screens = listOf(""" % TILE]
         strips = parts.setdefault(name, [])
         index = len(strips)
         height = image.height // SCALE
-        codepoints = action_ids if name in ACTION_EXTRAS else ids
+        codepoints = zone_ids if name in ZONE_EXTRAS else action_ids if name in ACTION_EXTRAS else ids
         code = bitmap(f"hud_{name}_{index}", image, height, "hud", ascent, codepoints)
         if name.startswith(("heat_", "hp_", "thaw_")):
             # 次行の背景に隠れないよう Dialog では同じ行の上から 3px に描く。

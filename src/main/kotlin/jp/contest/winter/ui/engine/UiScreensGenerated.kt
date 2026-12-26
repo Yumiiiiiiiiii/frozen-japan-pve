@@ -637,6 +637,8 @@ internal val hudParts = mapOf(
     "side_zone_city" to listOf(61001 to 84, 61002 to 72),
     "zone_field" to listOf(61003 to 31),
     "side_zone_field" to listOf(61004 to 84, 61005 to 72),
+    "zone_cave" to listOf(63487 to 31),
+    "side_zone_cave" to listOf(63486 to 84, 63485 to 72),
     "action_warm" to listOf(63488 to 84, 63489 to 84, 63490 to 84, 63491 to 64),
     "warmer" to listOf(63492 to 34),
     "beans" to listOf(63493 to 16),

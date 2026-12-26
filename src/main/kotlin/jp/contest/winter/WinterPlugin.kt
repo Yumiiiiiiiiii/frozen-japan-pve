@@ -1,5 +1,6 @@
 package jp.contest.winter
 
+import jp.contest.winter.core.springDisplay
 import jp.contest.winter.api.BossHud
 import org.bukkit.configuration.file.YamlConfiguration
 import jp.contest.winter.combat.TwoHandedStanceService
@@ -222,6 +223,7 @@ class WinterPlugin : JavaPlugin() {
             modelBridge.purgeWorldTrackers(oldWorldName)
         }
         val baseDefenseService = BaseDefenseServiceImpl(this, configProvider, mapStageService, skillService)
+        baseDefenseService.isSpringDisplay = { sessionProxy.springDisplay }
         baseDefenseService.destructiblesProvider = mapConfigManager::destructibles
         baseDefenseService.modelBridge = modelBridge
         baseDefenseService.modelConfig = modelConfig
@@ -248,9 +250,7 @@ class WinterPlugin : JavaPlugin() {
             skillService = skillService,
             hudService = hudService
         )
-        temperatureService.caveAreaProvider = {
-            mapStageService.getWorld(mapStageService.activeStage)?.let { mapConfigManager.localCave(it.uid) }
-        }
+        temperatureService.caveAreas = { mapConfigManager.localCaves(it) }
         temperatureService.baseHearth = { mapConfigManager.hearthRegion }
         temperatureService.baseLocation = mapConfigManager::base
         temperatureService.stagePoint = { mapConfigManager.placement.shift(it) }
@@ -533,7 +533,7 @@ class WinterPlugin : JavaPlugin() {
             sessionImpl.phase == jp.contest.winter.api.GamePhase.LOBBY && !rollback.pendingRecovery && !rollback.active
         }
         fun spawnAllBaseStations(world: World, sid: String) {
-            if (rollback.pendingRecovery) return
+            if (rollback.pendingRecovery && !sessionImpl.springDisplay) return
             baseDefenseService.bindSessionContext(sid) { mapStageService.getWorld(sessionImpl.currentStage) }
             nabeStationService.syncAnchorsAndRespawn(world, sid)
             mochiUsuStation.spawn(world, sid)
@@ -593,7 +593,7 @@ class WinterPlugin : JavaPlugin() {
                 } ?: return@Runnable
                 recoveryTask?.cancel()
                 recoveryTask = null
-                if (count > 0) logger.info("ブロックを ${count} 件復元し、ワールドを保存しました。")
+                if (count > 0) logger.info("ブロックを ${count} 件復元しました。")
                 val resume = afterRecovery
                 afterRecovery = null
                 resume?.invoke()
@@ -671,6 +671,8 @@ class WinterPlugin : JavaPlugin() {
         server.pluginManager.registerEvents(sessionDrops, this)
         server.pluginManager.registerEvents(itemCatalog, this)
         sessionImpl.onSessionStopped = {
+            hearthVisualService.despawn()
+            snowVehicleService.despawnGarageStation()
             Bukkit.getOnlinePlayers().forEach(itemUseListener::clearFoodPotions)
             playerDownedService.resetAll()
             mochiLauncherHandler.resetAll()
@@ -695,7 +697,10 @@ class WinterPlugin : JavaPlugin() {
                 lobbyItemController.giveToAllOnline()
             }
         }
+        sessionImpl.onSpringStationsRespawn = ::spawnAllBaseStations
         sessionImpl.onSessionEnded = {
+            baseDefenseService.despawnRepairDepot()
+            snowVehicleService.despawnGarageStation()
             hearthVisualService.despawn()
             dialogStationController.despawnAll()
             sleepController.despawnFutonInteractions()
@@ -703,15 +708,18 @@ class WinterPlugin : JavaPlugin() {
             Bukkit.getOnlinePlayers().forEach(itemUseListener::clearFoodPotions)
             sessionImpl.getParticipants().forEach(temperatureService::resetPlayerState)
             playerDownedService.resetAll()
+            mochiLauncherHandler.resetAll()
             beanMachineGunHandler.resetAll()
             kotatsuTrapService.clearAll()
             allySummonService.clearAll()
             snowVehicleService.clearAll()
             combatService.clearAllCombatEntities(clearDrops = false)
             nabeStationService.despawnAll()
-            nabeStationService.resetAll()
             mochiUsuStation.despawn()
-            mochiUsuStation.reset()
+            if (!sessionImpl.springDisplay) {
+                nabeStationService.resetAll()
+                mochiUsuStation.reset()
+            }
             shrineBoxStation.endSession()
             finishWorldChanges()
             modelBridge.clearAll()

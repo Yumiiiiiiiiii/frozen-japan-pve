@@ -1,5 +1,6 @@
 package jp.contest.winter.cooking
 
+import jp.contest.winter.core.springDisplay
 import jp.contest.winter.core.SessionStatsTracker
 
 import jp.contest.winter.api.BaseDefenseService
@@ -74,7 +75,8 @@ class NabeStationService(
         mapStageService.registerBlackoutHook(
             id = "winter_nabe_sync",
             priority = 60
-        ) { _, _, targetWorld ->
+        ) { _, to, targetWorld ->
+            if (to == jp.contest.winter.api.SeasonStage.RISSHUN) return@registerBlackoutHook
             syncAnchorsAndRespawn(targetWorld, sessionProvider().sessionId)
         }
         startTickScheduler()
@@ -113,7 +115,7 @@ class NabeStationService(
         despawnAll()
         val updatedViews = linkedMapOf<String, NabeStationView>()
         config.mapAnchors.nabePots.forEach { anchor ->
-            updatedViews[anchor.id] = NabeStationView(anchor.id, anchor.point)
+            updatedViews[anchor.id] = NabeStationView(anchor.id, anchor.point, sessionProvider().springDisplay)
         }
         states.syncStations(updatedViews.keys, ::NabeState)
         views.clear()
@@ -268,7 +270,7 @@ class NabeStationService(
         val player = event.player
         val world = entity.world
         val game = sessionProvider()
-        if (!ownsPot(view, entity, player, game)) return
+        if (game.springDisplay || !ownsPot(view, entity, player, game)) return
         val sessionId = game.sessionId
 
         val held = player.inventory.itemInMainHand

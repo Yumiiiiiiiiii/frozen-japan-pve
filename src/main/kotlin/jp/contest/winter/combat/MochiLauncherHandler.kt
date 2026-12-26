@@ -1,5 +1,6 @@
 package jp.contest.winter.combat
 
+import jp.contest.winter.core.springDisplay
 import jp.contest.winter.api.HudService
 import jp.contest.winter.api.ItemId
 import jp.contest.winter.api.PdcKeys
@@ -67,6 +68,7 @@ class MochiLauncherHandler(
     private val preferredAmmoByPlayer = mutableMapOf<UUID, MochiAmmoType>()
 
     override fun onPrimaryUse(player: Player, itemStack: ItemStack): Boolean {
+        if (sessionService.springDisplay) return true
         val id = player.uniqueId
         if (temperatureService.isFrozen(id)) {
             WeaponDebug.log(player, FireResult.FROZEN)
@@ -276,6 +278,7 @@ class MochiLauncherHandler(
     }
 
     override fun onSecondaryUse(player: Player, itemStack: ItemStack): Boolean {
+        if (sessionService.springDisplay) return true
         val id = player.uniqueId
         if (temperatureService.isFrozen(id) || sessionService.isSleeping(id)) return true
         val now = System.currentTimeMillis()

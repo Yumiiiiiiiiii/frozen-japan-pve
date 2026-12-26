@@ -400,12 +400,19 @@ class MapStageServiceImpl(
             false
         }
         val instant = fadeStyle == FadeStyle.INSTANT
-        if (!instant) hudService.playScreenFade(transitionPlayers(), fadeStyle, 10, fadeStayTicks, fadeExitTicks)
-        if (preload() && instant && !blackoutPaused) {
+        val white = fadeStyle == FadeStyle.WHITEOUT
+        val spring = SpringFade()
+        val initialReady = preload()
+        if (!isTransitioning) return
+        if (white && spring.startIfReady(initialReady && !blackoutPaused)) {
+            hudService.playScreenFade(transitionPlayers(), fadeStyle, SpringFade.IN, SpringFade.STAY, SpringFade.OUT)
+        } else if (fadeStyle == FadeStyle.BLACKOUT) {
+            hudService.playScreenFade(transitionPlayers(), fadeStyle, 10, fadeStayTicks, fadeExitTicks)
+        }
+        if (initialReady && instant && !blackoutPaused) {
             executeBlackout.run()
             return
         }
-        if (!isTransitioning) return
         var elapsed = 0
         pendingBlackoutTask = Bukkit.getScheduler().runTaskTimer(plugin, Runnable {
             if (blackoutPaused) return@Runnable
@@ -415,17 +422,41 @@ class MapStageServiceImpl(
                 cancelPendingTransition()
                 onComplete?.invoke()
             } else if (preload()) {
+                // 白転は移動先を確保した時点で一度だけ送る。復旧の進捗で白画面を延長しない。
+                if (white && spring.startIfReady(true)) {
+                    hudService.playScreenFade(transitionPlayers(), fadeStyle, SpringFade.IN, SpringFade.STAY, SpringFade.OUT)
+                    return@Runnable
+                }
                 pendingBlackoutTask?.cancel()
                 executeBlackout.run()
-            } else if (isTransitioning && !instant && elapsed % 15 == 0) {
+            } else if (isTransitioning && fadeStyle == FadeStyle.BLACKOUT && elapsed % 15 == 0) {
                 hudService.playScreenFade(transitionPlayers(), fadeStyle, 0, fadeStayTicks, fadeExitTicks)
             }
-        }, if (instant) 1L else 10L, 5L)
+        }, when { instant -> 1L; white -> SpringFade.IN.toLong(); else -> 10L }, 5L)
     }
 
     private val fadeStayTicks = 20
     private val fadeExitTicks = 10
-    internal val fadeTicksAfterBlackout: Long get() = fadeStayTicks.toLong() + fadeExitTicks
+    internal fun fadeTicksAfterBlackout(style: FadeStyle): Long = when (style) {
+        FadeStyle.INSTANT -> 0L
+        FadeStyle.WHITEOUT -> (SpringFade.STAY + SpringFade.OUT).toLong()
+        FadeStyle.BLACKOUT -> fadeStayTicks.toLong() + fadeExitTicks
+    }
+}
+
+internal class SpringFade {
+    companion object {
+        const val IN = 5
+        const val STAY = 5
+        const val OUT = 5
+    }
+
+    private var started = false
+    fun startIfReady(ready: Boolean): Boolean {
+        if (!ready || started) return false
+        started = true
+        return true
+    }
 }
 
 

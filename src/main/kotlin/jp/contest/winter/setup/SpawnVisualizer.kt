@@ -99,9 +99,7 @@ class SpawnVisualizer(
         preview.placement = placement
         preview.labels.values.removeIf { !it.isValid }
         renderRegionOutline(player, placement.shift(manager.hearthRegion.toBoundingBox3i()), Color.ORANGE, 0.5)
-        manager.caveArea?.takeIf { area ->
-            area.appliesTo(world.uid) && manager.cave?.let { placement.caveKey(world.uid) in it.placements } != false
-        }?.let { area ->
+        manager.localCaves(world.uid, placement).forEach { area ->
             renderRegionOutline(player, placement.shift(area.bounds), Color.AQUA, 1.5)
             listOfNotNull(area.entrance, area.core).forEach {
                 player.spawnParticle(Particle.END_ROD, placement.shift(it).toLocation(world), 5, 0.2, 0.5, 0.2, 0.0)

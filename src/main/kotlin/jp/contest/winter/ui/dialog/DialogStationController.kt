@@ -1,5 +1,6 @@
 package jp.contest.winter.ui.dialog
 
+import jp.contest.winter.core.springDisplay
 import jp.contest.winter.combat.WeaponAim
 import org.bukkit.inventory.ItemStack
 import jp.contest.winter.api.AnchorPoint
@@ -91,7 +92,8 @@ class DialogStationController(
         mapStageService.registerBlackoutHook(
             id = "winter_dialog_stations",
             priority = 55
-        ) { _, _, targetWorld ->
+        ) { _, to, targetWorld ->
+            if (to == jp.contest.winter.api.SeasonStage.RISSHUN) return@registerBlackoutHook
             spawnAll(targetWorld, sessionProvider().sessionId)
         }
         updateTask = Bukkit.getScheduler().runTaskTimer(
@@ -132,7 +134,8 @@ class DialogStationController(
 
             val dashComp = Component.empty()
                 .append(UiGlyphs.glyph(UiGlyphs.ICON_SHIELD))
-                .append(mm.deserialize(" <aqua><bold>拠点管理・技術クラフト</bold></aqua>\n<yellow>右クリックで管理画面を開く</yellow>"))
+                .append(mm.deserialize(if (sessionProvider().springDisplay) " <aqua><bold>拠点管理盤</bold></aqua>"
+                    else " <aqua><bold>拠点管理・技術クラフト</bold></aqua>\n<yellow>右クリックで管理画面を開く</yellow>"))
             val dashTd = world.spawn(dashLoc.clone().add(0.0, 2.05, 0.0), TextDisplay::class.java) { td ->
                 td.text(dashComp)
                 td.backgroundColor = Color.fromARGB(0, 0, 0, 0)
@@ -218,7 +221,7 @@ class DialogStationController(
         val comp = Component.empty()
             .append(UiGlyphs.glyph(UiGlyphs.ICON_THERMOMETER))
             .append(mm.deserialize(" <aqua><bold>【ゲート温度計】</bold></aqua> ${tempColor}${tempC}℃${closeColor}\n").font(HudLayout.textFont))
-            .append(mm.deserialize("<gray>右クリックで耐寒診断</gray>"))
+            .append(if (sessionProvider().springDisplay) Component.empty() else mm.deserialize("<gray>右クリックで耐寒診断</gray>"))
         return comp to "temp:$tempC"
     }
 
@@ -237,6 +240,7 @@ class DialogStationController(
 
     @EventHandler(priority = EventPriority.HIGH)
     fun onHearthRegionInteract(event: PlayerInteractEvent) {
+        if (sessionProvider().springDisplay) return
         if (event.hand != EquipmentSlot.HAND) return
         if (event.action != Action.RIGHT_CLICK_BLOCK && event.action != Action.RIGHT_CLICK_AIR) return
 
@@ -387,6 +391,7 @@ class DialogStationController(
 
     @EventHandler(priority = EventPriority.NORMAL)
     fun onStationInteract(event: PlayerInteractEntityEvent) {
+        if (sessionProvider().springDisplay) return
         if (event.hand != EquipmentSlot.HAND) return
         val entity = event.rightClicked as? Interaction ?: return
         val typeRaw = entity.persistentDataContainer.get(PdcKeys.STATION_TYPE, PersistentDataType.STRING) ?: return

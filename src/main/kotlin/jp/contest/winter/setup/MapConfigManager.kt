@@ -62,10 +62,10 @@ class MapConfigManager(private val plugin: JavaPlugin) {
     var explicitHearthRegion: HearthRegion? = null
         private set
 
-    internal var cave: CaveAnchors? = null
+    internal var caves = emptyList<CaveAnchors>()
         private set
-    internal var caveArea: CaveArea? = null
-        private set
+    private var manualCave: CaveArea? = null
+    private val caveCache = mutableMapOf<String, List<CaveArea>>()
 
     private val writer = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val offsets = MapConfigCodec.readOffsets(anchorYaml).toMutableMap()
@@ -116,15 +116,21 @@ class MapConfigManager(private val plugin: JavaPlugin) {
     fun local(location: Location) = nearest(location)?.let { mapper.toBasePos(location, it) } ?: location
     fun base(location: Location) = mapper.toBasePos(location, activeStage())
         ?: location.takeIf { Bukkit.getWorld(placement.worldName) == null && !placement.shifted }
-    internal fun localCave(id: UUID): CaveArea? {
-        val saved = cave
-        if (saved != null && saved.placements.isNotEmpty() && placement.caveKey(id) !in saved.placements) return null
-        return caveArea
+    internal fun localCaves(id: UUID, at: StagePlacement = placement): List<CaveArea> {
+        val key = at.caveKey(id)
+        return caveCache.getOrPut(key) {
+            caves.asReversed().filter { it.placements.isEmpty() || key in it.placements }.map { it.area } +
+                listOfNotNull(manualCave?.takeIf { it.appliesTo(id) })
+        }
     }
-    internal fun zoneAt(location: Location) = base(location)?.let { currentConfig.zoneAt(it, location.world?.uid?.let(::localCave)) }
+
+    internal fun zoneAt(location: Location) = base(location)?.let { local ->
+        val area = location.world?.uid?.let { id -> localCaves(id).firstOrNull { it.contains(local) } }
+        currentConfig.zoneAt(local, area)
+    }
     fun pairs() = mapper.pairs(currentConfig.mapAnchors.run {
         zones.values + barricadeRegions + namedDestructibles.map { it.box } +
-            hearthRegion.toBoundingBox3i() + listOfNotNull(caveArea?.bounds)
+            hearthRegion.toBoundingBox3i() + caves.map { it.bounds } + listOfNotNull(manualCave?.bounds)
     })
 
     fun configure(stage: SeasonStage, world: String, offset: BlockPos, origin: BlockPos? = null) {
@@ -197,8 +203,8 @@ class MapConfigManager(private val plugin: JavaPlugin) {
         val af = anchorsFile()
         if (af.exists()) {
             val yaml = anchorYaml
-            cave = MapConfigCodec.readCave(yaml)
-            caveArea = MapConfigCodec.readCaveArea(yaml)
+            caves = MapConfigCodec.readCaves(yaml)
+            if (caves.isEmpty()) manualCave = MapConfigCodec.readCaveArea(yaml)
             dashboardAnchor = MapConfigCodec.readDashboardAnchor(yaml)
             garageAnchor = MapConfigCodec.readGarageAnchor(yaml)
             mochiUsus = MapConfigCodec.readStations(yaml, "mochi_usu", "mochi-usus")
@@ -257,25 +263,20 @@ class MapConfigManager(private val plugin: JavaPlugin) {
         persist(destructiblesFile(), destructiblesYaml)
     }
 
-    internal fun registerCave(plan: CaveGenerationPlan, world: UUID, key: String) {
-        val old = cave?.takeIf { it.parameters == plan.parameters }
-        saveCave(CaveAnchors(plan.parameters, plan.caveBounds, plan.core, plan.radius,
-            old?.worlds.orEmpty() + world, old?.placements.orEmpty() + key))
-    }
+    internal fun registerCave(plan: CaveGenerationPlan, world: UUID, key: String) =
+        saveCaves(caves.register(plan, world, key))
 
     internal fun removeCaveWorld(parameters: CaveParameters, world: UUID, key: String) {
-        val current = cave?.takeIf { it.parameters == parameters && key in it.placements } ?: return
-        val remaining = current.placements - key
-        val worlds = if (remaining.any { it.startsWith("$world:") }) current.worlds else current.worlds - world
-        saveCave(current.copy(worlds = worlds, placements = remaining).takeIf { remaining.isNotEmpty() })
+        val remaining = caves.mapNotNull { if (it.parameters == parameters) it.withoutPlacement(world, key) else it }
+        if (remaining != caves) saveCaves(remaining)
     }
 
-    private fun saveCave(next: CaveAnchors?) {
-        val yaml = anchorYaml
-        MapConfigCodec.writeCave(yaml, next)
+    private fun saveCaves(next: List<CaveAnchors>) {
+        MapConfigCodec.writeCaves(anchorYaml, next)
         persistAnchors()
-        cave = next
-        caveArea = MapConfigCodec.readCaveArea(yaml)
+        caves = next
+        manualCave = null
+        caveCache.clear()
     }
 
     fun savePresets() {
@@ -422,7 +423,10 @@ class MapConfigManager(private val plugin: JavaPlugin) {
 
     internal fun spawnExclusion(kind: PointKind, point: AnchorPoint, world: World?): String? {
         val bear = kind == PointKind.BEAR
-        if (bear && world != null && caveArea?.contains(point.toLocation(world)) == true) return "洞窟内NG"
+        if (bear && world != null) {
+            val loc = point.toLocation(world)
+            if (caves.any { it.area.contains(loc) } || manualCave?.contains(loc) == true) return "洞窟内NG"
+        }
         return spawns.exclusion(point, currentConfig.mapAnchors, hearthRegion, bear)
     }
 

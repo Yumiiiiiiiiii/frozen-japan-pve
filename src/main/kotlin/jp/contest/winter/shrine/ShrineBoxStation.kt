@@ -1,5 +1,6 @@
 package jp.contest.winter.shrine
 
+import jp.contest.winter.core.springDisplay
 import io.papermc.paper.event.player.PrePlayerAttackEntityEvent
 import jp.contest.winter.api.AnchorPoint
 import jp.contest.winter.api.BaseDefenseService
@@ -175,6 +176,7 @@ class ShrineBoxStation(
         val station = stations.firstOrNull { it.view.owns(event.rightClicked) } ?: return
         val cancelled = event.isCancelled
         event.isCancelled = true
+        if (sessionProvider().springDisplay) return
         val player = event.player
         if (event.hand != EquipmentSlot.HAND || !input.acceptClick(player.uniqueId, now())) return
         if (cancelled) {
@@ -351,7 +353,7 @@ class ShrineBoxStation(
             chunkTickets.hold(ticket, anchor.toLocation(world), radius = 1.5)
             view.despawn()
             view = ShrineBoxView(anchor, world, sessionId)
-            view.spawn()
+            view.spawn(sessionProvider().springDisplay)
         }
 
         fun remove() {

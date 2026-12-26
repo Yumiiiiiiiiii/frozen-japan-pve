@@ -1,5 +1,6 @@
 package jp.contest.winter.cooking
 
+import jp.contest.winter.core.springDisplay
 import jp.contest.winter.world.stageDelta
 import jp.contest.winter.core.SessionStatsTracker
 
@@ -50,7 +51,7 @@ class MochiUsuStation(
             val moved = stations.mapKeys { delta.shift(it.key) }
             stations.clear()
             stations.putAll(moved)
-            spawn(targetWorld, sessionProvider().sessionId)
+            if (to != jp.contest.winter.api.SeasonStage.RISSHUN) spawn(targetWorld, sessionProvider().sessionId)
         }
     }
 
@@ -68,7 +69,7 @@ class MochiUsuStation(
             for (anchor in anchors) {
                 val station = stations.getValue(anchor)
                 chunkTickets.hold(station.owner, anchor.toLocation(world), radius = 0.0)
-                station.view = MochiUsuView(anchor)
+                station.view = MochiUsuView(anchor, sessionProvider().springDisplay)
                 station.view?.spawn(world, sessionId, station.state, now)
             }
         } catch (e: Exception) {
@@ -133,7 +134,7 @@ class MochiUsuStation(
         fun interact(event: PlayerInteractEntityEvent) {
             val currentView = view ?: return
             event.isCancelled = true
-            if (event.hand != EquipmentSlot.HAND || sessionProvider().phase == GamePhase.TRANSITIONING) return
+            if (event.hand != EquipmentSlot.HAND || sessionProvider().springDisplay || sessionProvider().phase == GamePhase.TRANSITIONING) return
             // 同じクリックで届く座標付きと通常の操作パケットを1入力にまとめる。
             val player = event.player
             if (!rightClickedPlayers.add(player.uniqueId)) return
@@ -152,7 +153,7 @@ class MochiUsuStation(
             val currentView = view ?: return
             if (event.willAttack() && event.isCancelled) return
             event.isCancelled = true
-            if (sessionProvider().phase != GamePhase.TRANSITIONING) {
+            if (!sessionProvider().springDisplay && sessionProvider().phase != GamePhase.TRANSITIONING) {
                 operate(event.player, currentView, MochiUsuPhase.POUND)
             }
         }

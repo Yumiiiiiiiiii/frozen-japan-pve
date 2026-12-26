@@ -1,5 +1,6 @@
 package jp.contest.winter.display
 
+import jp.contest.winter.core.springDisplay
 import jp.contest.winter.api.GamePhase
 import jp.contest.winter.api.HudService
 import jp.contest.winter.api.MapStageService
@@ -189,7 +190,8 @@ class HearthVisualService(
         mapStageService.registerBlackoutHook(
             id = "winter_hearth_visual",
             priority = 90
-        ) { _, _, targetWorld ->
+        ) { _, to, targetWorld ->
+            if (to == SeasonStage.RISSHUN) return@registerBlackoutHook
             rebuildInWorld(targetWorld, sessionProvider().sessionId, applyTemplate = true)
         }
         startScheduler()
@@ -316,7 +318,8 @@ class HearthVisualService(
     }
 
     fun rebuildInWorld(world: World, sessionId: String, applyTemplate: Boolean) {
-        if (baseDefenseService.rollback.pendingRecovery) return
+        val spring = sessionProvider().springDisplay
+        if (baseDefenseService.rollback.pendingRecovery && !spring) return
         despawn()
         val region = baseDefenseService.hearthRegion
         val level = baseDefenseService.currentHearthLevel
@@ -324,13 +327,15 @@ class HearthVisualService(
         val center = region.center()
         val fp = HearthVisualLayout.computeFootprint(region)
 
-        val appliedTemplate = if (applyTemplate) {
+        val appliedTemplate = if (spring) {
+            showSpringTemplate(world, region, level, sessionId)
+        } else if (applyTemplate) {
             templateManager.applyTemplateIfPresent(world, region, level)
         } else {
             templateManager.hasTemplate(level)
         }
         val baseY = if (!appliedTemplate) {
-            prepareDisplaySpace(world, region, clearBlocks = visualCfg.clearRegionBlocksForDisplay)
+            prepareDisplaySpace(world, region, clearBlocks = !spring && visualCfg.clearRegionBlocksForDisplay)
         } else {
             detectBaseY(world, region).second
         }
@@ -983,6 +988,24 @@ class HearthVisualService(
         return display
     }
 
+    // 復旧中も春マップには書き込まない。大きなテンプレートは通常のレベル別モデルで表示する。
+    private fun showSpringTemplate(world: World, region: HearthRegion, level: Int, sid: String): Boolean {
+        val template = templateManager.getTemplate(level) ?: return false
+        val parts = template.displayParts(region)
+        if (parts.isEmpty()) return false
+        for ((pos, raw) in parts) {
+            val data = runCatching { Bukkit.createBlockData(raw) }.getOrNull() ?: continue
+            if (data.material.isAir) continue
+            track(world.spawn(pos.toLocation(world), BlockDisplay::class.java) { display ->
+                display.block = data
+                display.isPersistent = false
+                display.viewRange = 2f
+                display.persistentDataContainer.set(PdcKeys.SESSION_ID, PersistentDataType.STRING, sid)
+            })
+        }
+        return true
+    }
+
     private fun track(entity: Entity) {
         decoEntities.add(entity)
         decoEntityIds.add(entity.uniqueId)
@@ -992,7 +1015,7 @@ class HearthVisualService(
         tickStep++
         baseDefenseService.updateRepairDepotDisplayIfDirty()
         val session = sessionProvider()
-        if (session.phase == GamePhase.CLEAR || session.phase == GamePhase.FAILED) return
+        if (session.phase == GamePhase.FAILED || (session.phase == GamePhase.CLEAR && !session.springDisplay)) return
         if (session.phase == GamePhase.ACTIVE) {
             baseDefenseService.tickHearthPassiveRegen(intervalSeconds = 0.5)
         }
@@ -1167,7 +1190,8 @@ class HearthVisualService(
         val hp = baseDefenseService.hearthHp.roundToInt()
         val maxHp = baseDefenseService.hearthMaxHp.roundToInt().coerceAtLeast(1)
         val ratio = (baseDefenseService.hearthHp / baseDefenseService.hearthMaxHp.coerceAtLeast(1.0)).coerceIn(0.0, 1.0)
-        val danger = baseDefenseService.hearthHp > 0.0 && ratio < 0.30
+        val spring = sessionProvider().springDisplay
+        val danger = !spring && baseDefenseService.hearthHp > 0.0 && ratio < 0.30
         val nextCosts = baseDefenseService.getRequiredCostsForNextLevel()
         val done = baseDefenseService.hearthUpgradeTracker.getDeliveredSnapshot()
         val progressKey = nextCosts.entries.joinToString(",") { (cat, req) -> "${cat.key}:${done[cat] ?: 0}/$req" }
@@ -1181,6 +1205,7 @@ class HearthVisualService(
         val titleClose = "</bold></${titleColor.substringAfter('<').substringBefore('>')}>"
         val dangerBadge = if (danger) mm.deserialize(" <red><bold>[! 危険]</bold></red>") else Component.empty()
         val subLine = when {
+            spring -> "<gold>みんなで守り抜いた大囲炉裏</gold>"
             spec.townWideColdImmunity -> "<aqua>【町全域・完全防寒】</aqua> <gray>右クリックで拠点管理</gray>"
             nextCosts.isEmpty() -> "<yellow>右クリックで拠点管理</yellow>"
             else -> {

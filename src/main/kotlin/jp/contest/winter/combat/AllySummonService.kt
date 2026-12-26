@@ -1,5 +1,6 @@
 package jp.contest.winter.combat
 
+import jp.contest.winter.core.springDisplay
 import jp.contest.winter.world.stageDelta
 import jp.contest.winter.api.AnchorPoint
 import jp.contest.winter.api.EnemyType
@@ -90,7 +91,8 @@ class AllySummonService(
             id = "winter_ally_sync",
             priority = 58
         ) { from, to, targetWorld ->
-            respawnAllInWorld(targetWorld, sessionProvider().sessionId, mapStageService.stageDelta(from, to))
+            if (to == jp.contest.winter.api.SeasonStage.RISSHUN) clearAll()
+            else respawnAllInWorld(targetWorld, sessionProvider().sessionId, mapStageService.stageDelta(from, to))
         }
     }
 
@@ -671,6 +673,7 @@ class AllySummonService(
         }
 
         event.isCancelled = true
+        if (sessionProvider().springDisplay) return
         val player = event.player
         if (temperatureService.isFrozen(player.uniqueId)) {
             player.sendMessage(mm.deserialize("<aqua>氷漬け中は召喚できません。</aqua>"))

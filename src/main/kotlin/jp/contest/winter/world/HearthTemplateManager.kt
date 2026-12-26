@@ -17,6 +17,19 @@ data class HearthBlockTemplate(
     val sizeZ: Int,
     val blocks: Map<String, String>
 ) {
+    /** 立春用の表示座標。空気は描画せず、巨大な選択範囲でも表示数を制限する。 */
+    internal fun displayParts(region: HearthRegion): List<Pair<BlockPos, String>> {
+        val origin = HearthTemplatePlacement.computeOrigin(region, sizeX, sizeY, sizeZ)
+        val parts = mutableListOf<Pair<BlockPos, String>>()
+        for ((key, raw) in blocks) {
+            if (raw == "minecraft:air" || raw == "air") continue
+            val (dx, dy, dz) = parseKey(key) ?: continue
+            if (parts.size == 256) return emptyList()
+            parts.add(BlockPos(origin.x + dx, origin.y + dy, origin.z + dz) to raw)
+        }
+        return parts
+    }
+
     fun formatSize(): String = "${sizeX}×${sizeY}×${sizeZ}"
 
     companion object {

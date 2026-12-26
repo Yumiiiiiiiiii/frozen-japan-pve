@@ -103,6 +103,7 @@ class SleepController(
         val canSleep = sessionService.currentStage.hasTimeLimit
         val key = "${sleep.sleepingCount}/${sleep.requiredCount}|$canSleep|${sessionService.phase}"
         val subLine = when {
+            sessionService.springDisplay -> "<gold>春の朝を迎えました</gold>"
             sessionService.phase != GamePhase.ACTIVE -> "<gray>試合中に右クリックで就寝</gray>"
             canSleep -> "<yellow>右クリックで就寝</yellow>"
             else -> "<dark_gray>この節は就寝不可</dark_gray>"

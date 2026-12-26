@@ -22,7 +22,30 @@ internal data class CaveAnchors(
     val radius: Double,
     val worlds: Set<UUID>,
     val placements: Set<String> = worlds.mapTo(mutableSetOf()) { "$it:0:0:0" }
-)
+) {
+    val area = CaveArea(bounds, parameters.origin, AnchorPoint(core.x + 0.5, core.y.toDouble(), core.z + 0.5), radius, worlds)
+
+    fun withoutPlacement(world: UUID, key: String): CaveAnchors? {
+        if (key !in placements) return this
+        val remaining = placements - key
+        if (remaining.isEmpty()) return null
+        val ids = if (remaining.any { it.startsWith("$world:") }) worlds else worlds - world
+        return copy(worlds = ids, placements = remaining)
+    }
+}
+
+internal fun List<CaveAnchors>.register(plan: jp.contest.winter.world.CaveGenerationPlan, world: UUID, key: String): List<CaveAnchors> {
+    val same = firstOrNull { it.parameters == plan.parameters }
+    val others = mapNotNull {
+        when {
+            it.parameters == plan.parameters -> null
+            it.parameters.origin.toBlockPos() == plan.parameters.origin.toBlockPos() -> it.withoutPlacement(world, key)
+            else -> it
+        }
+    }
+    return others + CaveAnchors(plan.parameters, plan.caveBounds, plan.core, plan.radius,
+        same?.worlds.orEmpty() + world, same?.placements.orEmpty() + key)
+}
 
 /**
  * 名前付きの破壊可能・自動修復領域（`destructibles.yml` 永続化対象）。
@@ -67,7 +90,24 @@ object MapConfigCodec {
     }
 
 
-    internal fun writeCave(yaml: YamlConfiguration, cave: CaveAnchors?) {
+    // 最新の1件は従来のキーにも残し、以前の設定をそのまま読み込めるようにする。
+    internal fun readCaves(yaml: YamlConfiguration): List<CaveAnchors> = buildList {
+        val history = yaml.getConfigurationSection("cave-history")
+        history?.getKeys(false)?.forEach { key ->
+            history.getConfigurationSection(key)?.let(::readCave)?.let(::add)
+        }
+        readCave(yaml)?.let(::add)
+    }
+
+    internal fun writeCaves(yaml: YamlConfiguration, caves: List<CaveAnchors>) {
+        yaml.set("cave-history", null)
+        caves.dropLast(1).forEachIndexed { index, cave ->
+            writeCave(yaml.createSection("cave-history.$index"), cave)
+        }
+        writeCave(yaml, caves.lastOrNull())
+    }
+
+    internal fun writeCave(yaml: org.bukkit.configuration.ConfigurationSection, cave: CaveAnchors?) {
         if (cave == null) {
             for (key in listOf("cave-generation", "cave-region", "cave-entrance", "cave-geothermal-core")) yaml.set(key, null)
             return
@@ -107,7 +147,7 @@ object MapConfigCodec {
             radius.takeIf { it.isFinite() && it > 0.0 } ?: 0.0, worlds)
     }
 
-    internal fun readCave(yaml: YamlConfiguration): CaveAnchors? {
+    internal fun readCave(yaml: org.bukkit.configuration.ConfigurationSection): CaveAnchors? {
         val origin = yaml.getConfigurationSection("cave-generation.origin") ?: return null
         val region = yaml.getConfigurationSection("cave-region") ?: return null
         val core = yaml.getConfigurationSection("cave-geothermal-core") ?: return null
@@ -365,7 +405,7 @@ object MapConfigCodec {
         return SetupValidationReport(errors = errors, warnings = warnings)
     }
 
-    private fun writeAnchor(yaml: YamlConfiguration, path: String, a: AnchorPoint) {
+    private fun writeAnchor(yaml: org.bukkit.configuration.ConfigurationSection, path: String, a: AnchorPoint) {
         yaml.set("$path.x", a.x)
         yaml.set("$path.y", a.y)
         yaml.set("$path.z", a.z)
@@ -390,7 +430,7 @@ object MapConfigCodec {
         "pitch" to s.point.pitch.toDouble()
     )
 
-    private fun writeBox(yaml: YamlConfiguration, path: String, b: BoundingBox3i) {
+    private fun writeBox(yaml: org.bukkit.configuration.ConfigurationSection, path: String, b: BoundingBox3i) {
         yaml.set("$path.min-x", b.minX)
         yaml.set("$path.min-y", b.minY)
         yaml.set("$path.min-z", b.minZ)

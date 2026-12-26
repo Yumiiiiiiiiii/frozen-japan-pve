@@ -378,10 +378,7 @@ class HudServiceImpl(
         return HudStrip("top").part(28, "hp_${(20.0 * hp / max).roundToInt().coerceIn(0, 20)}")
             .part(120, "stage_${stage.name.lowercase()}").text(113 - HudLayout.estimateTextWidthPx(health), health)
             .text(170, time, 0x295574).text(218, "$temp℃", 0x295574)
-            .apply {
-                if (zone == ZoneDisplayMeta.CAVE) text(257, zone.short, zone.color)
-                else part(253, "zone_${zone.name.lowercase()}")
-            }.build()
+            .part(253, "zone_${zone.name.lowercase()}").build()
     }
 
     private fun warning(message: String, critical: Boolean = true): Component {
@@ -523,8 +520,7 @@ class HudServiceImpl(
         }
         if (zone.name != previous.lastOrNull()) state.objective.getScore("zone").apply {
             score = parts.size * 2 + 2
-            val strip = if (zone == ZoneDisplayMeta.CAVE) HudStrip("side_pad").text(9, zone.title, zone.color)
-                else HudStrip("side_zone_${zone.name.lowercase()}")
+            val strip = HudStrip("side_zone_${zone.name.lowercase()}")
             customName(strip.build())
             numberFormat(NumberFormat.blank())
         }

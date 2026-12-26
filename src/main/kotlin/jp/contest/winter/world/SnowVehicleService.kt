@@ -1,5 +1,6 @@
 package jp.contest.winter.world
 
+import jp.contest.winter.core.springDisplay
 import jp.contest.winter.api.AnchorPoint
 import jp.contest.winter.api.EnemyType
 import jp.contest.winter.api.GameConfig
@@ -102,7 +103,8 @@ class SnowVehicleService(
             id = "winter_vehicle_sync",
             priority = 60
         ) { from, to, targetWorld ->
-            handleWorldBlackout(targetWorld, mapStageService.mapper.delta(from, to))
+            if (to == jp.contest.winter.api.SeasonStage.RISSHUN) clearAll()
+            else handleWorldBlackout(targetWorld, mapStageService.mapper.delta(from, to))
         }
         startScheduler()
     }
@@ -174,7 +176,7 @@ class SnowVehicleService(
         }
         garageInteractionId = interaction.uniqueId
 
-        val text = mm.deserialize(
+        val text = if (sessionProvider().springDisplay) mm.deserialize("<aqua><bold>【雪上軽トラ車庫】</bold></aqua>") else mm.deserialize(
             "<aqua><bold>【雪上軽トラ車庫】</bold></aqua>\n" +
                 "<yellow>右クリックで軽トラ配備</yellow>\n" +
                 "<gray>(上限 ${VehicleBalance.MAX_ACTIVE_VEHICLES}台 / 技術Lv.${VehicleBalance.GARAGE_TECH_REQUIRED_LEVEL})</gray>"
@@ -255,6 +257,7 @@ class SnowVehicleService(
     }
 
     fun trySummonAtGarage(player: Player): Boolean {
+        if (sessionProvider().springDisplay) return false
         if (temperatureService.isFrozen(player.uniqueId)) {
             player.sendMessage(mm.deserialize("<aqua>氷漬け中のため配備できません。</aqua>"))
             return false
@@ -345,6 +348,7 @@ class SnowVehicleService(
     }
 
     fun clearAll(): Int {
+        transitionInProgress = false
         val count = states.size
         for (vehicleId in states.keys) {
             chunkTickets?.release("vehicle:$vehicleId")
@@ -1012,6 +1016,7 @@ class SnowVehicleService(
         if (skillService.identifyItem(item) != ItemId.SNOW_VEHICLE) return
 
         event.isCancelled = true
+        if (sessionProvider().springDisplay) return
         val player = event.player
         if (temperatureService.isFrozen(player.uniqueId)) {
             player.sendMessage(mm.deserialize("<aqua>氷漬け中は召喚できません。</aqua>"))

@@ -14,6 +14,7 @@ import org.bukkit.block.Block
 import org.bukkit.block.TileState
 import org.bukkit.block.data.BlockData
 import org.bukkit.entity.Player
+import org.bukkit.command.CommandSender
 import org.bukkit.plugin.java.JavaPlugin
 import org.bukkit.scheduler.BukkitTask
 import java.util.concurrent.CompletableFuture
@@ -43,7 +44,7 @@ class CaveGeneratorService(
     private val heldChunks = mutableSetOf<String>()
     val busy get() = task != null
 
-    fun generate(player: Player, length: Int = 60, seed: Long = Random.nextLong()): Int {
+    fun generate(player: Player, length: Int = 60, seed: Long = Random.nextLong(), force: Boolean = false): Int {
         val placement = manager.at(player.location)
         val location = manager.local(player.location)
         val origin = AnchorPoint(location.x, location.y, location.z, location.yaw)
@@ -52,21 +53,55 @@ class CaveGeneratorService(
         return start(player) { notify ->
             notify("洞窟生成を準備します（長さ ${parameters.length}、シード $seed）。")
             val plan = await(background { CaveTerrainPlanner.plan(parameters) })
-            generateIn(world, plan, placement, notify)
+            generateIn(world, plan, placement, notify, force)
         }
     }
 
-    fun sync(player: Player): Int = start(player) { notify ->
-        val cave = manager.cave ?: throw Rejected("同期する洞窟が登録されていません。")
+    fun listCaves(sender: CommandSender): Int {
+        val caves = manager.caves
+        sender.sendMessage(Component.text("生成済みの洞窟（${caves.size}件）", NamedTextColor.GOLD))
+        caves.forEachIndexed { index, cave ->
+            val (origin, length, seed) = cave.parameters
+            val pos = origin.toBlockPos()
+            sender.sendMessage(Component.text("#${index + 1} 基準入口 (${pos.x}, ${pos.y}, ${pos.z})  長さ $length  シード $seed", NamedTextColor.AQUA))
+            for (key in cave.placements) {
+                val parts = key.split(':')
+                val world = runCatching { Bukkit.getWorld(java.util.UUID.fromString(parts.first())) }.getOrNull()
+                val offsets = parts.drop(1).mapNotNull { it.toIntOrNull() }
+                if (world == null || offsets.size != 3) {
+                    sender.sendMessage(Component.text("  未ロードまたは配置不明 $key", NamedTextColor.YELLOW))
+                    continue
+                }
+                val point = StagePlacement(world.name, offsets[0], offsets[1], offsets[2]).shift(pos)
+                val names = SeasonStage.entries.filter {
+                    stages.getDedicatedWorld(it) == world && manager.mapper[it].caveKey(world.uid) == key
+                }.joinToString("・") { it.displayName }.ifEmpty { "現在のステージ配置外" }
+                sender.sendMessage(Component.text("  $names  ${world.name} (${point.x}, ${point.y}, ${point.z})"))
+            }
+        }
+        return 1
+    }
+
+    fun sync(player: Player, force: Boolean = false): Int = start(player) { notify ->
+        // 同じ入口の別シードが旧配置に残る場合は最新の生成計画を優先する。
+        val caves = manager.caves.asReversed().distinctBy { it.parameters.origin.toBlockPos() }.asReversed()
+        if (caves.isEmpty()) throw Rejected("同期する洞窟が登録されていません。")
         val targets = SeasonStage.entries.map { stage ->
             val world = stages.getDedicatedWorld(stage) ?: throw Rejected("${stage.displayName}の登録ワールドが未ロードです。")
             world to manager.mapper[stage]
         }.distinctBy { (world, p) -> p.caveKey(world.uid) }
-        val plan = await(background { CaveTerrainPlanner.plan(cave.parameters) })
-        for ((world, p) in targets) validate(world, p.shift(plan.bounds))
-        val remaining = targets.filterNot { (world, p) -> p.caveKey(world.uid) in cave.placements }
-        for ((world, p) in remaining) generateIn(world, plan, p, notify)
-        notify("洞窟同期完了（今回 ${remaining.size}／対象 ${targets.size} 配置、シード ${cave.parameters.seed}）。")
+        var count = 0
+        for (cave in caves) {
+            val remaining = targets.filterNot { (world, p) -> p.caveKey(world.uid) in cave.placements }
+            if (remaining.isEmpty()) continue
+            val plan = await(background { CaveTerrainPlanner.plan(cave.parameters) })
+            for ((world, p) in remaining) validate(world, p.shift(plan.bounds))
+            for ((world, p) in remaining) {
+                generateIn(world, plan, p, notify, force)
+                count++
+            }
+        }
+        notify("洞窟同期完了（洞窟 ${caves.size}件、対象 ${targets.size}配置、今回 $count 件生成）。")
     }
 
     fun undo(player: Player): Int {
@@ -83,8 +118,12 @@ class CaveGeneratorService(
             // 生成後に置かれたチェスト等も、内容を失わないよう全件確認する。
             visit(world, bounds, snapshot.blocks.keys) { pos -> checkTile(world, pos) }
             val data = parseData(snapshot.blocks.values)
+            val storage = PaperBlockStorage()
             visit(world, bounds, snapshot.blocks.entries) { (pos, value) ->
-                setBlock(world, pos, data.getValue(value))
+                val block = checkTile(world, pos)
+                val tile = snapshot.tiles[pos]
+                if (tile != null) storage.restore(WorldBlock(worldId, pos), BlockSnapshot(value, tile))
+                else setBlock(block, data.getValue(value))
             }
             manager.removeCaveWorld(snapshot.parameters, world.uid, placement.caveKey(world.uid))
             await(background { undo.remove(worldId) })
@@ -123,7 +162,7 @@ class CaveGeneratorService(
     }
 
     private suspend fun SequenceScope<Unit>.generateIn(
-        world: World, base: CaveGenerationPlan, placement: StagePlacement, notify: (String) -> Unit
+        world: World, base: CaveGenerationPlan, placement: StagePlacement, notify: (String) -> Unit, force: Boolean = false
     ) {
         val undo = undoStore(placement)
         val plan = await(background { base.placed(placement) })
@@ -133,32 +172,46 @@ class CaveGeneratorService(
         val previous = await(background { undo.read(worldId) })
         loadChunks(world, plan.blocks.keys, generate = true)
         val original = LinkedHashMap<BlockPos, String>(plan.blocks.size)
+        val tiles = mutableMapOf<BlockPos, ByteArray>()
         visit(world, plan.bounds, plan.blocks.keys) { pos ->
-            val block = checkTile(world, pos)
+            val block = checkTile(world, pos, force)
             original[pos] = block.blockData.asString
+            if (force && block.state is TileState) {
+                val bytes = PaperBlockStorage.capture(block.state).tile
+                check(bytes.isNotEmpty()) { "内容の退避に失敗しました $pos" }
+                tiles[pos] = bytes
+            }
         }
-        // 同一計画の再試行では、部分適用済みでも最初の生成前データを残す。
-        if (previous?.parameters != plan.parameters || previous.blocks.keys != plan.blocks.keys) {
-            await(background { undo.write(worldId, CaveUndoSnapshot(plan.parameters, original)) })
-        }
+        // 同一計画の再試行では以前の退避内容を維持し、新しく置かれた容器だけ更新する。
+        await(background {
+            val prior = previous?.takeIf { it.parameters == plan.parameters && it.blocks.keys == original.keys }
+            if (prior == null) undo.write(worldId, CaveUndoSnapshot(plan.parameters, original, tiles))
+            else if (tiles.isNotEmpty()) undo.write(worldId, prior.copy(
+                blocks = prior.blocks + original.filterKeys { it in tiles }, tiles = prior.tiles + tiles))
+        })
+        if (tiles.isNotEmpty()) notify("強制上書きのため、内容を持つブロックを ${tiles.size} 件 Undo に退避しました。")
         visit(world, plan.bounds, plan.blocks.entries) { (pos, value) ->
-            setBlock(world, pos, data.getValue(value))
+            val block = checkTile(world, pos, force && pos in tiles)
+            val saved = tiles[pos]
+            if (saved != null && !saved.contentEquals(PaperBlockStorage.capture(block.state).tile)) {
+                throw Rejected("退避後に $pos の内容が変更されたため、上書きを中断しました。")
+            }
+            setBlock(block, data.getValue(value))
         }
         manager.registerCave(base, world.uid, placement.caveKey(world.uid))
         releaseChunks()
         notify("洞窟生成完了（${world.name}、${plan.blocks.size} ブロック、シード ${plan.parameters.seed}）。")
     }
 
-    private fun checkTile(world: World, pos: BlockPos): Block {
+    private fun checkTile(world: World, pos: BlockPos, force: Boolean = false): Block {
         val block = world.getBlockAt(pos.x, pos.y, pos.z)
-        if (block.state is TileState) {
-            throw Rejected("${world.name} の (${pos.x}, ${pos.y}, ${pos.z}) に内容を持つブロックがあるため、処理を中止しました。")
+        if (!force && block.state is TileState) {
+            throw Rejected("${world.name} の (${pos.x}, ${pos.y}, ${pos.z}) に内容を持つブロックがあるため中止しました。生成時のみ末尾の force で上書きできます。")
         }
         return block
     }
 
-    private fun setBlock(world: World, pos: BlockPos, data: BlockData) {
-        val block = checkTile(world, pos)
+    private fun setBlock(block: Block, data: BlockData) {
         if (block.blockData != data) block.setBlockData(data, false)
     }
 

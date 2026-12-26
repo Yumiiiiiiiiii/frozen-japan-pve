@@ -50,7 +50,7 @@ internal class ShrineBoxView(anchor: AnchorPoint, val world: World, private val 
 
     fun owns(entity: Entity): Boolean = interactionId == entity.uniqueId
 
-    fun spawn() {
+    fun spawn(spring: Boolean = false) {
         ShrineModel.frame.forEach { block(it) }
         ShrineModel.pendulum.forEach { pendulum += block(it) }
         for (side in listOf(-1, 1)) {
@@ -71,7 +71,7 @@ internal class ShrineBoxView(anchor: AnchorPoint, val world: World, private val 
             lineWidth = 320
             fixed.add(this)
         }
-        showStatus(IDLE)
+        showStatus(if (spring) TITLE else IDLE)
     }
 
     fun showSpinning(seconds: Long) = showStatus(TITLE.append(Component.newline())

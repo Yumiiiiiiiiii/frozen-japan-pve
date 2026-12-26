@@ -77,6 +77,7 @@ class SessionServiceImpl(
     var onSessionStarted: ((World, String) -> Unit)? = null
     var onSessionStopped: (() -> Unit)? = null
     var onSessionEnded: ((GamePhase) -> Unit)? = null
+    internal var onSpringStationsRespawn: ((World, String) -> Unit)? = null
     var onLobbyStationsRespawn: ((World, String) -> Unit)? = null
     internal val stats = SessionStatsTracker()
     private val miningModes = SessionMiningModes()
@@ -152,6 +153,8 @@ class SessionServiceImpl(
             baseDefenseService.moveRegistrations(mapStageService.mapper.delta(from, to))
             if (baseDefenseService.rollback.active) baseDefenseService.rollback.include(targetWorld.uid)
             targetWorld.players.forEach(::syncMiningMode)
+            // 立春は破損を転写せず、クリア時の一括掃除後に設備を設置する。
+            if (to == SeasonStage.RISSHUN) return@registerBlackoutHook
             baseDefenseService.syncBrokenBlocksToActiveWorld(targetWorld)
             baseDefenseService.spawnRepairDepotInteraction(targetWorld)
             sleepController?.spawnFutonInteractions(targetWorld, sessionId)
@@ -361,13 +364,16 @@ class SessionServiceImpl(
         baseDefenseService.stopAutoRepairTask()
         baseDefenseService.restoreAllDestructiblesAcrossWorlds()
         mapStageService.clearAllWorldsWeather()
-        mapStageService.releaseAllForceLoadedChunks()
-        try {
-            onSessionEnded?.invoke(resultPhase)
-            displayFacade.cleanupSessionEntities(sessionId)
-        } finally {
-            sessionDrops?.cleanup()
-        }
+        finishSessionScene(resultPhase, currentStage, cleanup = {
+            try {
+                onSessionEnded?.invoke(resultPhase)
+                displayFacade.cleanupSessionEntities(sessionId)
+            } finally {
+                sessionDrops?.cleanup()
+            }
+        }, showSpring = {
+            mapStageService.getWorld(currentStage)?.let { onSpringStationsRespawn?.invoke(it, sessionId) }
+        }, releaseChunks = mapStageService::releaseAllForceLoadedChunks)
         resetAllPlayersVitals()
         sleepController?.updateFutonDisplaysIfDirty()
         stopTickScheduler()
@@ -529,7 +535,7 @@ class SessionServiceImpl(
                     combatService.stopSpawning()
                     combatService.despawnAllEnemies(sessionId)
                     baseDefenseService.stopAutoRepairTask()
-                    val remainingFade = if (fadeStyle == FadeStyle.INSTANT) 0L else mapStageService.fadeTicksAfterBlackout
+                    val remainingFade = mapStageService.fadeTicksAfterBlackout(fadeStyle)
                     endSession(GamePhase.CLEAR, remainingFade)
                     broadcast("<gold><bold>[クリア]</bold></gold> 暖かい朝が訪れました。<yellow>立春</yellow> です！")
                 } else {

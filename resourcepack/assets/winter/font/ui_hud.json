@@ -1892,6 +1892,33 @@
     },
     {
       "type": "bitmap",
+      "file": "winter:ui/generated/hud_zone_cave_0.png",
+      "height": 11,
+      "ascent": 9,
+      "chars": [
+        "\uf7ff"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "winter:ui/generated/hud_side_zone_cave_0.png",
+      "height": 9,
+      "ascent": 7,
+      "chars": [
+        "\uf7fe"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "winter:ui/generated/hud_side_zone_cave_1.png",
+      "height": 9,
+      "ascent": 7,
+      "chars": [
+        "\uf7fd"
+      ]
+    },
+    {
+      "type": "bitmap",
       "file": "winter:ui/generated/hud_action_warm_0.png",
       "height": 20,
       "ascent": 11,

@@ -1,5 +1,6 @@
 package jp.contest.winter.combat
 
+import jp.contest.winter.core.springDisplay
 import jp.contest.winter.world.stageDelta
 import io.papermc.paper.entity.TeleportFlag
 import jp.contest.winter.api.AnchorPoint
@@ -66,7 +67,8 @@ class KotatsuTrapService(
             id = "winter_kotatsu_sync",
             priority = 55
         ) { from, to, targetWorld ->
-            respawnAllInWorld(targetWorld, sessionProvider().sessionId, mapStageService.stageDelta(from, to))
+            if (to == jp.contest.winter.api.SeasonStage.RISSHUN) clearAll()
+            else respawnAllInWorld(targetWorld, sessionProvider().sessionId, mapStageService.stageDelta(from, to))
         }
     }
 
@@ -108,6 +110,7 @@ class KotatsuTrapService(
         if (skillService.identifyItem(item) != ItemId.KOTATSU_TRAP) return
 
         event.isCancelled = true
+        if (sessionProvider().springDisplay) return
         val player = event.player
         if (temperatureService.isFrozen(player.uniqueId)) {
             val msg = mm.deserialize("<aqua>氷漬け中は設置できません</aqua>")

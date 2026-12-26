@@ -20,7 +20,8 @@ internal data class WorldBlock(val world: UUID, val pos: BlockPos) {
 /** 変更前の状態を座標ごとに一度だけ永続化する。暗転では記録を閉じない。 */
 class WorldBlockRollbackService internal constructor(
     private val journal: BlockRollbackJournal,
-    private val storage: BlockStorage = PaperBlockStorage()
+    private val storage: BlockStorage = PaperBlockStorage(),
+    private val nanoTime: () -> Long = System::nanoTime
 ) {
     private val recorded = mutableSetOf<WorldBlock>()
     private val liveTiles = mutableMapOf<WorldBlock, BlockState>()
@@ -33,6 +34,7 @@ class WorldBlockRollbackService internal constructor(
 
     private class Recovery(val loading: CompletableFuture<RecoveryRecords>) {
         var blocks: Iterator<Map.Entry<WorldBlock, BlockSnapshot>>? = null
+        var waiting: Map.Entry<WorldBlock, BlockSnapshot>? = null
         var count = 0
         var deletion: CompletableFuture<Unit>? = null
     }
@@ -113,10 +115,17 @@ class WorldBlockRollbackService internal constructor(
                 if (work.count > 0) onRestoreStart()
             }
             val blocks = checkNotNull(work.blocks)
-            if (blocks.hasNext()) {
-                repeat(200) {
-                    if (!blocks.hasNext()) return null
-                    val (key, snapshot) = blocks.next()
+            if (work.waiting != null || blocks.hasNext()) {
+                val start = nanoTime()
+                repeat(200) { index ->
+                    if (index > 0 && nanoTime() - start >= 2_000_000L) return null
+                    val next = work.waiting ?: if (blocks.hasNext()) blocks.next() else return null
+                    val (key, snapshot) = next
+                    if (!storage.ready(key)) {
+                        work.waiting = next
+                        return null
+                    }
+                    work.waiting = null
                     val live = liveTiles[key]
                     if (live == null) storage.restore(key, snapshot)
                     else check(live.update(true, false)) { "ブロックエンティティ復元失敗 $key" }

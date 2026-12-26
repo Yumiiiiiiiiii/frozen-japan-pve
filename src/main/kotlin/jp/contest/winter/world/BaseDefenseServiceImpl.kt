@@ -153,6 +153,7 @@ class BaseDefenseServiceImpl(
         return hearthUpgradeConfig
     }
 
+    internal var isSpringDisplay: () -> Boolean = { false }
     internal var destructiblesProvider: (() -> DestructiblesConfig)? = null
 
     fun reloadDestructibles() {
@@ -585,6 +586,7 @@ class BaseDefenseServiceImpl(
     }
 
     private fun buildRepairDepotComponent(): Pair<Component, String> {
+        if (isSpringDisplay()) return mm.deserialize("<yellow><bold>【修復資材置き場】</bold></yellow>") to "spring"
         val pool = repairQueue.repairMaterialPool
         val broken = repairQueue.brokenCount
         val key = "$pool|$broken"
@@ -615,6 +617,10 @@ class BaseDefenseServiceImpl(
         if (entity !is Interaction) return
         val stationType = entity.persistentDataContainer.get(PdcKeys.STATION_TYPE, PersistentDataType.STRING)
         if (stationType != StationType.REPAIR_DEPOT.name) return
+        if (isSpringDisplay()) {
+            event.isCancelled = true
+            return
+        }
 
         val player = event.player
         val item = player.inventory.itemInMainHand

@@ -27,7 +27,7 @@ import org.joml.Vector3f
 /**
  * 臼のフォールバックモデルと操作・状態表示。ワールド切替時に状態から再描画する。
  */
-class MochiUsuView(val anchor: AnchorPoint) {
+class MochiUsuView(val anchor: AnchorPoint, private val spring: Boolean = false) {
     private val mm = MiniMessage.miniMessage()
     private val entities = mutableListOf<Entity>()
     private var interaction: Interaction? = null
@@ -170,6 +170,7 @@ class MochiUsuView(val anchor: AnchorPoint) {
     }
 
     private fun renderStatus(key: StatusKey, progress: Double): Component {
+        if (spring) return mm.deserialize("<gold><bold>餅つき臼</bold></gold>")
         val title = when (key.status) {
             MochiUsuStatus.IDLE -> "<gold><bold>餅つき臼</bold></gold> <gray>右クリックで材料を投入</gray>"
             MochiUsuStatus.POUNDING -> when (key.phase) {

@@ -12,6 +12,7 @@ import java.util.UUID
 
 internal interface BlockStorage {
     fun loaded(id: UUID): Boolean
+    fun ready(key: WorldBlock): Boolean = true
     fun restore(key: WorldBlock, snapshot: BlockSnapshot)
 }
 
@@ -29,6 +30,23 @@ internal class PaperBlockStorage : BlockStorage {
             manager.saveStructure(bytes, structure)
             return BlockSnapshot(data, bytes.toByteArray())
         }
+    }
+
+    private var loading: java.util.concurrent.CompletableFuture<org.bukkit.Chunk>? = null
+
+    // 復旧のカーソルは対象チャンクの非同期ロード完了まで進めない。
+    override fun ready(key: WorldBlock): Boolean {
+        val world = world(key.world)
+        val x = key.pos.x shr 4
+        val z = key.pos.z shr 4
+        loading?.let { pending ->
+            if (!pending.isDone) return false
+            loading = null
+            pending.join()
+        }
+        if (world.isChunkLoaded(x, z)) return true
+        loading = world.getChunkAtAsync(x, z, true)
+        return false
     }
 
     override fun loaded(id: UUID) = Bukkit.getWorld(id) != null

@@ -1,5 +1,6 @@
 package jp.contest.winter.temp
 
+import jp.contest.winter.core.springDisplay
 import org.bukkit.entity.ItemDisplay
 import jp.contest.winter.display.PropModels
 import jp.contest.winter.combat.TwoHandedLogic
@@ -94,7 +95,7 @@ class TemperatureServiceImpl(
     private val bodyTemperatures = mutableMapOf<UUID, Double>()
     private val lastBodyTempDeltas = mutableMapOf<UUID, Double>()
     private val handWarmers = HandWarmerEffects()
-    internal var caveAreaProvider: () -> CaveArea? = { null }
+    internal var caveAreas: (java.util.UUID) -> List<CaveArea> = { emptyList() }
 
     internal var baseHearth: (() -> jp.contest.winter.world.HearthRegion)? = null
     private fun hearthDistance(location: Location, impl: BaseDefenseServiceImpl): Double {
@@ -104,7 +105,9 @@ class TemperatureServiceImpl(
 
     internal var baseLocation: (Location) -> Location? = { it }
     internal var stagePoint: (jp.contest.winter.api.AnchorPoint) -> jp.contest.winter.api.AnchorPoint = { it }
-    internal fun caveClimateAt(location: Location) = baseLocation(location)?.let { caveAreaProvider()?.climateAt(it) }
+    internal fun caveClimateAt(location: Location) = baseLocation(location)?.let { local ->
+        location.world?.uid?.let { id -> caveAreas(id).firstNotNullOfOrNull { it.climateAt(local) } }
+    }
     internal fun handWarmerSeconds(playerId: UUID) = handWarmers.secondsRemaining(playerId, Bukkit.getCurrentTick())
     internal fun clearHandWarmers() = handWarmers.clear()
 
@@ -637,7 +640,7 @@ class TemperatureServiceImpl(
     internal var isSessionPaused: () -> Boolean = { false }
 
     private fun tickLoop() {
-        if (isSessionPaused()) return
+        if (isSessionPaused() || sessionService.springDisplay) return
         tickCounter++
         val activeSession = sessionService.phase == GamePhase.ACTIVE
         val participants = sessionService.getParticipants()
@@ -799,7 +802,12 @@ class TemperatureServiceImpl(
     }
 
     private fun emitGeothermalSteam(world: World) {
-        val cave = caveAreaProvider()?.takeIf { it.appliesTo(world.uid) && it.radius > 0.0 } ?: return
+        for (cave in caveAreas(world.uid)) {
+            if (cave.appliesTo(world.uid) && cave.radius > 0.0) emitGeothermalSteam(world, cave)
+        }
+    }
+
+    private fun emitGeothermalSteam(world: World, cave: CaveArea) {
         val center = cave.core?.let(stagePoint)?.toLocation(world)?.add(0.0, 0.45, 0.0) ?: return
         if (!world.isChunkLoaded(center.blockX shr 4, center.blockZ shr 4) ||
             world.players.none { it.location.distanceSquared(center) <= 32.0 * 32.0 }) return

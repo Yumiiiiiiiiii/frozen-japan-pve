@@ -145,7 +145,7 @@ def validate(recipes_only=False):
                 assert selected.crop((69,108+top,429,108+bottom)).tobytes() == panel.crop((0,top,360,bottom)).tobytes(), item
     with Image.open(ROOT / "docs/ui-mockups/phase2_hud_preview.png") as hud:
         assert hud.size == (640*SCALE, 360*SCALE)
-    for zone in ("base_town", "mountain", "bridge_river", "city", "field"):
+    for zone in ("base_town", "mountain", "bridge_river", "city", "field", "cave"):
         for prefix in ("zone_", "side_zone_"):
             assert f'"{prefix}{zone}" to listOf(' in source
     for gauge in ("heat", "hp", "repair", "thaw"):
