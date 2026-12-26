@@ -18,12 +18,15 @@ import java.util.concurrent.ThreadFactory
 import java.util.concurrent.TimeUnit.SECONDS
 import java.time.Duration
 
-internal fun WorldBlockRollbackService.awaitRecovery(afterTick: () -> Unit = {}): Int {
+internal fun WorldBlockRollbackService.awaitRecovery(
+    onRestoreStart: () -> Unit = {},
+    afterTick: () -> Unit = {}
+): Int {
     if (!pendingRecovery) return 0
     beginRecovery()
     val deadline = System.nanoTime() + SECONDS.toNanos(5)
     while (System.nanoTime() < deadline) {
-        val count = tickRecovery()
+        val count = tickRecovery(onRestoreStart)
         afterTick()
         if (count != null) return count
         Thread.sleep(1)
@@ -227,18 +230,24 @@ class WorldBlockServiceTest {
     @Test
     fun recoveryAppliesAtMostTwoHundredBlocksPerTickAndDeletesJournalAfterLastBatch() {
         val game = service()
-        game.awaitRecovery()
+        var startNotices = 0
+        assertEquals(0, game.awaitRecovery(onRestoreStart = { startNotices++ }))
+        assertEquals(0, startNotices)
         game.include(key.world)
         repeat(451) { index -> game.remember(key.copy(pos = BlockPos(index, 65, 4))) { BlockSnapshot("stone") } }
         game.finish()
         val batchSizes = mutableListOf<Int>()
         var previousSize = 0
-        assertEquals(451, game.awaitRecovery {
+        assertEquals(451, game.awaitRecovery(onRestoreStart = {
+            assertTrue(blocks.isEmpty())
+            startNotices++
+        }) {
             if (blocks.size != previousSize) batchSizes.add(blocks.size - previousSize)
             previousSize = blocks.size
             if (blocks.size in 1 until 451) assertTrue(Files.exists(file))
         })
         assertEquals(listOf(200, 200, 51), batchSizes)
+        assertEquals(1, startNotices)
         assertFalse(Files.exists(file))
     }
 

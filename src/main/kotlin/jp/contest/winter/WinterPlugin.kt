@@ -577,7 +577,12 @@ class WinterPlugin : JavaPlugin() {
             rollback.beginRecovery()
             recoveryTask = server.scheduler.runTaskTimer(this, Runnable {
                 val count = try {
-                    rollback.tickRecovery()
+                    rollback.tickRecovery {
+                        val warning = mm.deserialize(
+                            "<red><bold>[注意]</bold></red> <yellow>ブロックの復元を開始します。完了するまで復元対象のエリアに近づかないでください。</yellow>"
+                        )
+                        server.onlinePlayers.forEach { it.sendMessage(warning) }
+                    }
                 } catch (e: Exception) {
                     recoveryTask?.cancel()
                     recoveryTask = null

@@ -3,6 +3,7 @@ package jp.contest.winter.world
 import jp.contest.winter.api.AnchorPoint
 import jp.contest.winter.api.BlockPos
 import jp.contest.winter.api.BoundingBox3i
+import org.bukkit.Material
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.cos
@@ -20,6 +21,7 @@ internal data class CaveVein(val ore: CaveOre, val blocks: List<BlockPos>)
 internal data class CaveGenerationPlan(
     val parameters: CaveParameters,
     val bounds: BoundingBox3i,
+    val caveBounds: BoundingBox3i,
     val core: BlockPos,
     val radius: Double,
     val blocks: Map<BlockPos, String>,
@@ -29,7 +31,7 @@ internal data class CaveGenerationPlan(
 
 // Undo と同期用の parameters は常に基準座標のまま保持する。
 internal fun CaveGenerationPlan.placed(p: StagePlacement) = if (!p.shifted) this else copy(
-    bounds = p.shift(bounds), core = p.shift(core), blocks = blocks.mapKeys { p.shift(it.key) },
+    bounds = p.shift(bounds), caveBounds = p.shift(caveBounds), core = p.shift(core), blocks = blocks.mapKeys { p.shift(it.key) },
     paths = paths.map { it.map(p::shift) }, veins = veins.map { it.copy(blocks = it.blocks.map(p::shift)) }
 )
 
@@ -45,6 +47,13 @@ private fun BoundingBox3i.overlaps(other: BoundingBox3i) =
 internal object CaveTerrainPlanner {
     private const val RADIUS = 9.5
     private const val AIR = "air"
+    private const val ENTRANCE_CLEARANCE = 3.0
+    private val bedrock = Material.BEDROCK.name.lowercase()
+    private val surroundingOffsets = buildList {
+        for (x in -1..1) for (y in -1..1) for (z in -1..1) {
+            if (x != 0 || y != 0 || z != 0) add(BlockPos(x, y, z))
+        }
+    }
     private data class Column(val x: Int, val z: Int) {
         fun at(y: Int) = BlockPos(x, y, z)
     }
@@ -54,6 +63,10 @@ internal object CaveTerrainPlanner {
     private fun BlockPos.column() = Column(x, z)
     private fun BlockPos.sides() = listOf(offset(x = 1), offset(x = -1), offset(z = 1), offset(z = -1))
     private fun BlockPos.neighbors() = sides() + listOf(offset(y = 1), offset(y = -1))
+    private fun Set<BlockPos>.bounds() = BoundingBox3i(
+        minOf { it.x }, minOf { it.y }, minOf { it.z },
+        maxOf { it.x }, maxOf { it.y }, maxOf { it.z }
+    )
 
     fun plan(parameters: CaveParameters): CaveGenerationPlan {
         val (origin, length, seed) = parameters
@@ -161,7 +174,8 @@ internal object CaveTerrainPlanner {
         val routeFloors = paths.flatten().mapTo(hashSetOf()) { it.offset(y = -1) }
 
         val blocks = linkedMapOf<BlockPos, String>()
-        val shell = linkedSetOf<BlockPos>()
+        val interior = hashSetOf<BlockPos>()
+        val wallCandidates = linkedSetOf<BlockPos>()
         val frozen = listOf("stone", "andesite", "cobblestone", "packed_ice", "snow_block")
         val rock = listOf("stone", "andesite", "tuff", "cobbled_deepslate", "deepslate", "blue_ice")
         val hot = listOf("deepslate", "tuff", "basalt", "blackstone")
@@ -174,10 +188,11 @@ internal object CaveTerrainPlanner {
             for (dy in 0 until section.height) {
                 val pos = key.at(section.feet + dy)
                 blocks[pos] = AIR
-                if (along >= 0) shell.addAll(pos.neighbors())
+                interior.add(pos)
+                if (along >= 0) wallCandidates.addAll(pos.neighbors())
             }
         }
-        for (pos in shell) {
+        for (pos in wallCandidates) {
             if (pos in blocks || axial(pos.x, pos.z) < 0) continue
             val along = axial(pos.x, pos.z)
             val palette = when {
@@ -194,8 +209,11 @@ internal object CaveTerrainPlanner {
             if (pos !in reserved && random.nextInt(9) == 0) blocks[pos] = "snow[layers=1]"
         }
 
-        fun decorate(pos: BlockPos, data: String) {
-            if (pos !in reserved && pos !in floors && pos in blocks) blocks[pos] = data
+        fun decorate(pos: BlockPos, data: String, extend: Boolean = false) {
+            if (pos !in reserved && pos !in floors && (extend || pos in blocks)) {
+                blocks[pos] = data
+                interior.add(pos)
+            }
         }
         for (distance in (listOf(0, 8) + (17 until length - 10 step 9))) {
             val side = meander(distance.toDouble())
@@ -205,8 +223,7 @@ internal object CaveTerrainPlanner {
                 blocks.putIfAbsent(post.offset(y = -1), "stone")
                 for (dy in 0..3) {
                     val timber = post.offset(y = dy)
-                    blocks.putIfAbsent(timber, "spruce_log[axis=y]")
-                    decorate(timber, "spruce_log[axis=y]")
+                    decorate(timber, "spruce_log[axis=y]", extend = true)
                 }
                 val trim = column(distance.toDouble(), side + edge * 2).at(y)
                 decorate(trim.offset(y = 3), if (distance == 0) "spruce_stairs[half=top]" else "spruce_fence")
@@ -215,8 +232,7 @@ internal object CaveTerrainPlanner {
             for (across in -3..3) {
                 val beam = column(distance.toDouble(), side + across).at(y + 4)
                 val timber = if (abs(across) == 3) "spruce_slab[type=top]" else "spruce_log[axis=${if (abs(fz) >= abs(fx)) "x" else "z"}]"
-                blocks.putIfAbsent(beam, timber)
-                decorate(beam, timber)
+                decorate(beam, timber, extend = true)
             }
             val lamp = column(distance.toDouble(), side).at(y + 3)
             if (blocks[lamp.offset(y = 1)]?.startsWith("spruce_log") == true) decorate(lamp, "lantern[hanging=true]")
@@ -238,6 +254,7 @@ internal object CaveTerrainPlanner {
             if (pos in routeFloors) continue
             if (dx * dx + dz * dz <= 5) {
                 blocks[pos] = "water[level=0]"
+                interior.add(pos)
                 blocks[pos.offset(y = -1)] = listOf("magma_block", "soul_sand", "shroomlight").random(random)
             } else {
                 blocks[pos] = if (random.nextBoolean()) "cobbled_deepslate" else "mossy_cobblestone"
@@ -249,7 +266,7 @@ internal object CaveTerrainPlanner {
         }
 
         val veins = mutableListOf<CaveVein>()
-        val available = shell.filterTo(linkedSetOf()) { pos ->
+        val available = wallCandidates.filterTo(linkedSetOf()) { pos ->
             pos !in floors && (blocks[pos] in frozen || blocks[pos] in rock || blocks[pos] in hot)
         }.filterTo(linkedSetOf()) { pos ->
             pos.sides().any { side ->
@@ -311,10 +328,19 @@ internal object CaveTerrainPlanner {
             axial(it.x, it.z) in 10.0..(length - 9.0) && coreDistance(it.x, it.z) > RADIUS
         }
 
-        val bounds = BoundingBox3i(
-            blocks.keys.minOf { it.x }, blocks.keys.minOf { it.y }, blocks.keys.minOf { it.z },
-            blocks.keys.maxOf { it.x }, blocks.keys.maxOf { it.y }, blocks.keys.maxOf { it.z }
-        )
-        return CaveGenerationPlan(parameters, bounds, core, RADIUS, blocks.toMap(), paths, veins.toList())
+        fun behindEntrance(pos: BlockPos) = axial(pos.x, pos.z) > ENTRANCE_CLEARANCE
+        // 岩盤が内側に露出しないよう、内装・水面を含む空間の周囲に岩肌を補う。
+        for (pos in interior) for (delta in surroundingOffsets) {
+            val adjacent = pos.offset(delta.x, delta.y, delta.z)
+            if (behindEntrance(adjacent)) blocks.putIfAbsent(adjacent, "stone")
+        }
+        val caveBounds = blocks.keys.bounds()
+        val lining = blocks.keys.filter { it !in interior }
+        // 坑門と前庭を開けたまま、内壁の外側を斜めも含めて覆う。
+        for (pos in lining) for (delta in surroundingOffsets) {
+            val adjacent = pos.offset(delta.x, delta.y, delta.z)
+            if (behindEntrance(adjacent)) blocks.putIfAbsent(adjacent, bedrock)
+        }
+        return CaveGenerationPlan(parameters, blocks.keys.bounds(), caveBounds, core, RADIUS, blocks.toMap(), paths, veins.toList())
     }
 }

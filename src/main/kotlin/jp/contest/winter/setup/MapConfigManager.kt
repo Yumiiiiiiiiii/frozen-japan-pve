@@ -259,7 +259,7 @@ class MapConfigManager(private val plugin: JavaPlugin) {
 
     internal fun registerCave(plan: CaveGenerationPlan, world: UUID, key: String) {
         val old = cave?.takeIf { it.parameters == plan.parameters }
-        saveCave(CaveAnchors(plan.parameters, plan.bounds, plan.core, plan.radius,
+        saveCave(CaveAnchors(plan.parameters, plan.caveBounds, plan.core, plan.radius,
             old?.worlds.orEmpty() + world, old?.placements.orEmpty() + key))
     }
 
