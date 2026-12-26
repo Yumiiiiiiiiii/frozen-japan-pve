@@ -1,0 +1,335 @@
+{
+  "textures": {
+    "wood": "minecraft:block/spruce_planks",
+    "frame": "minecraft:block/dark_oak_planks",
+    "log": "minecraft:block/spruce_log",
+    "end": "minecraft:block/spruce_log_top",
+    "snow": "minecraft:block/snow",
+    "cloth": "minecraft:block/red_wool",
+    "metal": "minecraft:block/iron_block",
+    "darkmetal": "minecraft:block/polished_deepslate",
+    "light": "minecraft:block/honeycomb_block",
+    "paper": "minecraft:block/white_wool",
+    "particle": "#wood"
+  },
+  "elements": [
+    {
+      "name": "left_back_post",
+      "from": [0, 0, 0],
+      "to": [3, 13, 3],
+      "faces": {
+        "north": {"texture": "#log"},
+        "east": {"texture": "#log"},
+        "south": {"texture": "#log"},
+        "west": {"texture": "#log"},
+        "up": {"texture": "#end"},
+        "down": {"texture": "#end"}
+      }
+    },
+    {
+      "name": "left_front_post",
+      "from": [0, 0, 13],
+      "to": [3, 13, 16],
+      "faces": {
+        "north": {"texture": "#log"},
+        "east": {"texture": "#log"},
+        "south": {"texture": "#log"},
+        "west": {"texture": "#log"},
+        "up": {"texture": "#end"},
+        "down": {"texture": "#end"}
+      }
+    },
+    {
+      "name": "right_back_post",
+      "from": [13, 0, 0],
+      "to": [16, 13, 3],
+      "faces": {
+        "north": {"texture": "#log"},
+        "east": {"texture": "#log"},
+        "south": {"texture": "#log"},
+        "west": {"texture": "#log"},
+        "up": {"texture": "#end"},
+        "down": {"texture": "#end"}
+      }
+    },
+    {
+      "name": "right_front_post",
+      "from": [13, 0, 13],
+      "to": [16, 13, 16],
+      "faces": {
+        "north": {"texture": "#log"},
+        "east": {"texture": "#log"},
+        "south": {"texture": "#log"},
+        "west": {"texture": "#log"},
+        "up": {"texture": "#end"},
+        "down": {"texture": "#end"}
+      }
+    },
+    {
+      "name": "low_shelf",
+      "from": [1, 3, 1],
+      "to": [15, 5, 15],
+      "faces": {
+        "north": {"texture": "#wood"},
+        "east": {"texture": "#wood"},
+        "south": {"texture": "#wood"},
+        "west": {"texture": "#wood"},
+        "up": {"texture": "#wood"},
+        "down": {"texture": "#wood"}
+      }
+    },
+    {
+      "name": "worktop",
+      "from": [-2, 12, -2],
+      "to": [18, 15, 18],
+      "faces": {
+        "north": {"texture": "#wood"},
+        "east": {"texture": "#wood"},
+        "south": {"texture": "#wood"},
+        "west": {"texture": "#wood"},
+        "up": {"texture": "#wood"},
+        "down": {"texture": "#wood"}
+      }
+    },
+    {
+      "name": "front_apron",
+      "from": [-1, 9, 15],
+      "to": [17, 12, 17],
+      "faces": {
+        "north": {"texture": "#frame"},
+        "east": {"texture": "#frame"},
+        "south": {"texture": "#frame"},
+        "west": {"texture": "#frame"},
+        "up": {"texture": "#frame"},
+        "down": {"texture": "#frame"}
+      }
+    },
+    {
+      "name": "back_rail",
+      "from": [-2, 15, -2],
+      "to": [18, 19, 0],
+      "faces": {
+        "north": {"texture": "#frame"},
+        "east": {"texture": "#frame"},
+        "south": {"texture": "#frame"},
+        "west": {"texture": "#frame"},
+        "up": {"texture": "#frame"},
+        "down": {"texture": "#frame"}
+      }
+    },
+    {
+      "name": "snow_on_rail",
+      "from": [-2, 19, -2],
+      "to": [18, 20, 1],
+      "faces": {
+        "north": {"texture": "#snow"},
+        "east": {"texture": "#snow"},
+        "south": {"texture": "#snow"},
+        "west": {"texture": "#snow"},
+        "up": {"texture": "#snow"},
+        "down": {"texture": "#snow"}
+      }
+    },
+    {
+      "name": "snow_on_left_edge",
+      "from": [-2, 15, 1],
+      "to": [0, 16, 15],
+      "faces": {
+        "north": {"texture": "#snow"},
+        "east": {"texture": "#snow"},
+        "south": {"texture": "#snow"},
+        "west": {"texture": "#snow"},
+        "up": {"texture": "#snow"},
+        "down": {"texture": "#snow"}
+      }
+    },
+    {
+      "name": "snow_on_right_edge",
+      "from": [16, 15, 0],
+      "to": [18, 16, 10],
+      "faces": {
+        "north": {"texture": "#snow"},
+        "east": {"texture": "#snow"},
+        "south": {"texture": "#snow"},
+        "west": {"texture": "#snow"},
+        "up": {"texture": "#snow"},
+        "down": {"texture": "#snow"}
+      }
+    },
+    {
+      "name": "cloth",
+      "from": [3, 10, 17],
+      "to": [13, 15, 18],
+      "faces": {
+        "north": {"texture": "#cloth"},
+        "east": {"texture": "#cloth"},
+        "south": {"texture": "#cloth"},
+        "west": {"texture": "#cloth"},
+        "up": {"texture": "#cloth"},
+        "down": {"texture": "#cloth"}
+      }
+    },
+    {
+      "name": "cloth_hem",
+      "from": [3, 10, 17.02],
+      "to": [13, 10.6, 18.02],
+      "faces": {
+        "north": {"texture": "#paper"},
+        "east": {"texture": "#paper"},
+        "south": {"texture": "#paper"},
+        "west": {"texture": "#paper"},
+        "up": {"texture": "#paper"},
+        "down": {"texture": "#paper"}
+      }
+    },
+    {
+      "name": "woodpile_lower",
+      "from": [3, 5, 6],
+      "to": [10, 7.4, 14],
+      "faces": {
+        "north": {"texture": "#log"},
+        "east": {"texture": "#log"},
+        "south": {"texture": "#end"},
+        "west": {"texture": "#log"},
+        "up": {"texture": "#log"},
+        "down": {"texture": "#log"}
+      }
+    },
+    {
+      "name": "woodpile_upper",
+      "from": [4, 7.4, 6],
+      "to": [8, 9.5, 14],
+      "faces": {
+        "north": {"texture": "#log"},
+        "east": {"texture": "#log"},
+        "south": {"texture": "#end"},
+        "west": {"texture": "#log"},
+        "up": {"texture": "#log"},
+        "down": {"texture": "#log"}
+      }
+    },
+    {
+      "name": "lantern_base",
+      "from": [11, 15, 2],
+      "to": [16, 16, 7],
+      "faces": {
+        "north": {"texture": "#darkmetal"},
+        "east": {"texture": "#darkmetal"},
+        "south": {"texture": "#darkmetal"},
+        "west": {"texture": "#darkmetal"},
+        "up": {"texture": "#darkmetal"},
+        "down": {"texture": "#darkmetal"}
+      }
+    },
+    {
+      "name": "lantern_light",
+      "from": [11.5, 16, 2.5],
+      "to": [15.5, 21.5, 6.5],
+      "faces": {
+        "north": {"texture": "#light"},
+        "east": {"texture": "#light"},
+        "south": {"texture": "#light"},
+        "west": {"texture": "#light"},
+        "up": {"texture": "#light"},
+        "down": {"texture": "#light"}
+      }
+    },
+    {
+      "name": "lantern_cap",
+      "from": [11, 21.5, 2],
+      "to": [16, 23, 7],
+      "faces": {
+        "north": {"texture": "#darkmetal"},
+        "east": {"texture": "#darkmetal"},
+        "south": {"texture": "#darkmetal"},
+        "west": {"texture": "#darkmetal"},
+        "up": {"texture": "#darkmetal"},
+        "down": {"texture": "#darkmetal"}
+      }
+    },
+    {
+      "name": "lantern_ring",
+      "from": [12.5, 23, 4],
+      "to": [14.5, 24, 5],
+      "faces": {
+        "north": {"texture": "#metal"},
+        "east": {"texture": "#metal"},
+        "south": {"texture": "#metal"},
+        "west": {"texture": "#metal"},
+        "up": {"texture": "#metal"},
+        "down": {"texture": "#metal"}
+      }
+    },
+    {
+      "name": "plane_body",
+      "from": [2, 15, 6],
+      "to": [8, 17, 9],
+      "faces": {
+        "north": {"texture": "#frame"},
+        "east": {"texture": "#frame"},
+        "south": {"texture": "#frame"},
+        "west": {"texture": "#frame"},
+        "up": {"texture": "#frame"},
+        "down": {"texture": "#frame"}
+      }
+    },
+    {
+      "name": "plane_blade",
+      "from": [5, 17, 6.5],
+      "to": [6, 17.8, 8.5],
+      "faces": {
+        "north": {"texture": "#metal"},
+        "east": {"texture": "#metal"},
+        "south": {"texture": "#metal"},
+        "west": {"texture": "#metal"},
+        "up": {"texture": "#metal"},
+        "down": {"texture": "#metal"}
+      }
+    },
+    {
+      "name": "hammer_handle",
+      "from": [4, 15, 12],
+      "to": [12, 16, 13.5],
+      "faces": {
+        "north": {"texture": "#log"},
+        "east": {"texture": "#log"},
+        "south": {"texture": "#log"},
+        "west": {"texture": "#log"},
+        "up": {"texture": "#log"},
+        "down": {"texture": "#log"}
+      }
+    },
+    {
+      "name": "hammer_head",
+      "from": [10, 15, 10.5],
+      "to": [13, 17, 15],
+      "faces": {
+        "north": {"texture": "#darkmetal"},
+        "east": {"texture": "#darkmetal"},
+        "south": {"texture": "#darkmetal"},
+        "west": {"texture": "#darkmetal"},
+        "up": {"texture": "#darkmetal"},
+        "down": {"texture": "#darkmetal"}
+      }
+    }
+  ],
+  "display": {
+    "fixed": {
+      "rotation": [
+        0,
+        0,
+        0
+      ],
+      "translation": [
+        0,
+        8,
+        0
+      ],
+      "scale": [
+        1,
+        1,
+        1
+      ]
+    }
+  }
+}

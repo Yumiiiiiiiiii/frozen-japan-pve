@@ -1,19 +1,23 @@
 package jp.contest.winter.ui.dialog
 
 import jp.contest.winter.core.springDisplay
-import jp.contest.winter.combat.WeaponAim
-import org.bukkit.inventory.ItemStack
+import jp.contest.winter.combat.BeanMachineGunHandler
+import jp.contest.winter.combat.MochiLauncherHandler
 import jp.contest.winter.api.AnchorPoint
 import jp.contest.winter.api.BaseDefenseService
 import jp.contest.winter.api.GameConfig
 import jp.contest.winter.api.ItemId
 import jp.contest.winter.api.MapStageService
 import jp.contest.winter.api.PdcKeys
+import jp.contest.winter.api.SeasonStage
 import jp.contest.winter.api.SessionService
 import jp.contest.winter.api.GamePhase
 import jp.contest.winter.api.StationType
 import jp.contest.winter.api.TemperatureService
+import jp.contest.winter.api.WeaponRegistry
 import jp.contest.winter.api.WinterService
+import jp.contest.winter.display.WorkbenchLayout
+import jp.contest.winter.display.WorkbenchView
 import jp.contest.winter.skill.ItemFactory
 import jp.contest.winter.skill.SkillServiceImpl
 import jp.contest.winter.ui.hud.UiGlyphs
@@ -21,7 +25,7 @@ import jp.contest.winter.ui.hud.HudLayout
 import jp.contest.winter.world.BaseDefenseServiceImpl
 import jp.contest.winter.world.DeliveryOutcome
 import jp.contest.winter.world.HearthCostCategory
-import jp.contest.winter.world.HearthWeaponGuard
+import jp.contest.winter.world.HearthInteractionDecision
 import net.kyori.adventure.text.Component
 import net.kyori.adventure.text.minimessage.MiniMessage
 import org.bukkit.Bukkit
@@ -57,13 +61,14 @@ import kotlin.math.roundToInt
 class DialogStationController(
     private val plugin: JavaPlugin,
     private val configProvider: () -> GameConfig,
-    private val dashboardAnchorProvider: () -> AnchorPoint?,
+    private val dashboardAnchorProvider: (SeasonStage) -> AnchorPoint?,
     private val sessionProvider: () -> SessionService,
     private val baseDefenseProvider: () -> BaseDefenseService,
     private val mapStageService: MapStageService,
     private val temperatureService: TemperatureService,
     private val skillService: SkillServiceImpl,
-    private val dialogService: DialogService
+    private val dialogService: DialogService,
+    private val weaponRegistry: WeaponRegistry
 ) : WinterService, Listener {
 
     companion object {
@@ -90,6 +95,7 @@ class DialogStationController(
         var lastKey: String = ""
     )
 
+    private val workbenchView = WorkbenchView()
     private val thermometerLabels = mutableListOf<ThermometerLabel>()
     private val lastSosOpenMillis = mutableMapOf<UUID, Long>()
     private val lastHearthInteractMillis = mutableMapOf<UUID, Long>()
@@ -100,8 +106,12 @@ class DialogStationController(
             id = "winter_dialog_stations",
             priority = 55
         ) { _, to, targetWorld ->
-            if (to == jp.contest.winter.api.SeasonStage.RISSHUN) return@registerBlackoutHook
-            spawnAll(targetWorld, sessionProvider().sessionId)
+            if (to == SeasonStage.RISSHUN) {
+                // 立春は結果確定時の一括掃除後に、他の拠点設備と一緒に再配置する。
+                despawnAll()
+            } else {
+                spawnAll(targetWorld, sessionProvider().sessionId, to)
+            }
         }
         updateTask = Bukkit.getScheduler().runTaskTimer(
             plugin,
@@ -118,45 +128,26 @@ class DialogStationController(
         despawnAll()
     }
 
-    fun spawnAll(world: World, sessionId: String) {
+    fun spawnAll(world: World, sessionId: String, stage: SeasonStage = sessionProvider().currentStage) {
         despawnAll()
 
-        // 1. 大囲炉裏は戦闘の邪魔になるため InteractionEntity を配置しない（HearthVisualService + PlayerInteractEvent で管理）
-        // 2. 専用の拠点管理盤（設置されている場合）
-        val dashAnchor = dashboardAnchorProvider()
-        if (dashAnchor != null) {
-            val dashLoc = dashAnchor.toLocation(world)
-            dashLoc.chunk.load(true)
-            val dashEntity = world.spawn(dashLoc, Interaction::class.java) { entity ->
-                entity.interactionWidth = 1.4f
-                entity.interactionHeight = 1.8f
-                entity.isResponsive = true
-                entity.isPersistent = false
-                entity.persistentDataContainer.set(PdcKeys.SESSION_ID, PersistentDataType.STRING, sessionId)
-                entity.persistentDataContainer.set(PdcKeys.STATION_TYPE, PersistentDataType.STRING, StationType.HEARTH.name)
-                entity.persistentDataContainer.set(PdcKeys.STATION_ID, PersistentDataType.STRING, "base_dashboard")
-                entity.persistentDataContainer.set(DASHBOARD_ONLY_KEY, PersistentDataType.BYTE, 1.toByte())
-            }
-            track(dashEntity)
-
-            val dashComp = Component.empty()
+        dashboardAnchorProvider(stage)?.let { anchor ->
+            val text = Component.empty()
                 .append(UiGlyphs.glyph(UiGlyphs.ICON_SHIELD))
-                .append(mm.deserialize(if (sessionProvider().springDisplay) " <aqua><bold>拠点管理盤</bold></aqua>"
+                .append(mm.deserialize(if (stage == SeasonStage.RISSHUN) " <aqua><bold>拠点管理盤</bold></aqua>"
                     else " <aqua><bold>拠点管理・技術クラフト</bold></aqua>\n<yellow>右クリックで管理画面を開く</yellow>"))
-            val dashTd = world.spawn(dashLoc.clone().add(0.0, 2.05, 0.0), TextDisplay::class.java) { td ->
-                td.text(dashComp)
-                td.backgroundColor = Color.fromARGB(0, 0, 0, 0)
-                td.billboard = Display.Billboard.VERTICAL
-                td.viewRange = 1.25f
-                td.isShadowed = true
-                td.isPersistent = false
-                td.persistentDataContainer.set(PdcKeys.SESSION_ID, PersistentDataType.STRING, sessionId)
+            workbenchView.show(
+                WorkbenchLayout.floor(anchor).toLocation(world),
+                WorkbenchLayout.label(anchor).toLocation(world),
+                text, sessionId
+            ) {
+                it.persistentDataContainer.set(PdcKeys.STATION_TYPE, PersistentDataType.STRING, StationType.HEARTH.name)
+                it.persistentDataContainer.set(PdcKeys.STATION_ID, PersistentDataType.STRING, "base_dashboard")
+                it.persistentDataContainer.set(DASHBOARD_ONLY_KEY, PersistentDataType.BYTE, 1)
             }
-            track(dashTd)
         }
 
-        // 3. ゲート温度計（耐寒診断 Interaction + 気温表示 TextDisplay）
-        val stage = sessionProvider().currentStage
+        // ゲート温度計（耐寒診断 Interaction + 気温表示 TextDisplay）
         for (anchor in config.mapAnchors.gateThermometers) {
             val loc = anchor.point.toLocation(world)
             loc.chunk.load(true)
@@ -200,6 +191,7 @@ class DialogStationController(
     }
 
     fun updateDisplaysIfDirty() {
+        workbenchView.refresh()
         if (thermometerLabels.isNotEmpty()) {
             val stage = sessionProvider().currentStage
             for (label in thermometerLabels) {
@@ -238,6 +230,7 @@ class DialogStationController(
     }
 
     fun despawnAll() {
+        workbenchView.despawn()
         spawnedEntities.forEach { it.remove() }
         spawnedEntities.clear()
         spawnedEntityIds.forEach { Bukkit.getEntity(it)?.remove() }
@@ -245,42 +238,16 @@ class DialogStationController(
         thermometerLabels.clear()
     }
 
-    @EventHandler(priority = EventPriority.HIGH)
-    fun onHearthRegionInteract(event: PlayerInteractEvent) {
-        if (sessionProvider().springDisplay) return
-        if (event.hand != EquipmentSlot.HAND) return
-        if (event.action != Action.RIGHT_CLICK_BLOCK && event.action != Action.RIGHT_CLICK_AIR) return
-
+    internal fun handleHearthRightClick(event: PlayerInteractEvent): Boolean {
+        if (sessionProvider().springDisplay) return false
         val player = event.player
-        val baseDefense = baseDefenseProvider() as? BaseDefenseServiceImpl ?: return
-        val mainHand = player.inventory.itemInMainHand
-        val offHand = player.inventory.itemInOffHand
-        val extraIgnored = baseDefense.hearthUpgradeConfig.ignoreRightClickItems
-
-        // 武器・戦闘アイテム・右クリック発動ツール所持時は完全無視（イベントもキャンセルしない）
-        val mainSpecial = mainHand.persistentDataContainer.has(setupWandKey, PersistentDataType.BYTE) ||
-            mainHand.persistentDataContainer.has(lobbyItemKey, PersistentDataType.BYTE)
-        val mainCustomId = skillService.identifyItem(mainHand)
-        if (HearthWeaponGuard.shouldIgnoreRightClick(mainCustomId, mainHand.type, mainSpecial, extraIgnored)) {
-            return
-        }
-        if (skillService.identifyItem(offHand) == ItemId.HAND_WARMER &&
-            mainCustomId != ItemId.BINCHOTAN && mainCustomId != ItemId.YUNOHANA) return
-        if (mainHand.type.isAir) {
-            val offSpecial = offHand.persistentDataContainer.has(setupWandKey, PersistentDataType.BYTE) ||
-                offHand.persistentDataContainer.has(lobbyItemKey, PersistentDataType.BYTE)
-            val offCustomId = skillService.identifyItem(offHand)
-            if (HearthWeaponGuard.shouldIgnoreRightClick(offCustomId, offHand.type, offSpecial, extraIgnored)) {
-                return
-            }
-        }
-
+        val baseDefense = baseDefenseProvider() as? BaseDefenseServiceImpl ?: return false
         val activeWorld = mapStageService.getWorld(sessionProvider().currentStage)
-        if (activeWorld != null && player.world != activeWorld) return
+        if (activeWorld != null && player.world != activeWorld) return false
 
         val region = baseDefense.hearthRegion
         val hit = if (event.action == Action.RIGHT_CLICK_BLOCK) {
-            val block = event.clickedBlock ?: return
+            val block = event.clickedBlock ?: return false
             if (region.containsBlock(block.x, block.y, block.z)) {
                 true
             } else {
@@ -294,37 +261,78 @@ class DialogStationController(
         } else {
             val eye = player.eyeLocation
             val dir = eye.direction
-            val dist = region.rayIntersectionDistance(eye, dir, 4.5) ?: return
+            val dist = region.rayIntersectionDistance(eye, dir, 4.5) ?: return false
             // 大囲炉裏より手前に他ステーション等の Interaction があればそちらを優先
             val closerInteraction = player.world.rayTraceEntities(eye, dir, dist) { isOtherStation(it) }
             closerInteraction == null
         }
-        if (!hit) return
+        if (!hit) return false
+
+        return handleHearthHit(player, baseDefense) { event.isCancelled = true }
+    }
+
+    private fun handleHearthHit(player: Player, baseDefense: BaseDefenseServiceImpl, cancel: () -> Unit): Boolean {
+        val mainHand = player.inventory.itemInMainHand
+        val offHand = player.inventory.itemInOffHand
+        val mainCustomId = skillService.identifyItem(mainHand)
+        val offCustomId = skillService.identifyItem(offHand)
+        val session = sessionProvider()
+        val active = session.phase == GamePhase.ACTIVE
+        val canSupply = active && player.uniqueId in session.getParticipants()
+        val category = if (active && !mainHand.type.isAir &&
+            baseDefense.currentHearthLevel < baseDefense.hearthUpgradeConfig.maxLevel
+        ) HearthCostCategory.resolveMatchingCategory(
+            itemId = mainCustomId,
+            material = mainHand.type,
+            isYaminabe = ItemFactory.isYaminabe(mainHand),
+            neededCosts = baseDefense.getRequiredCostsForNextLevel(),
+            delivered = baseDefense.hearthUpgradeTracker.getDeliveredSnapshot()
+        ) else null
+
+        val actionItem = if (mainHand.type.isAir) offHand else mainHand
+        val actionId = if (mainHand.type.isAir) offCustomId else mainCustomId
+        val decision = HearthInteractionDecision.decide(
+            mainItem = mainCustomId,
+            offItem = offCustomId,
+            canFire = canFirePrimary(player),
+            canDeposit = category != null || (canSupply &&
+                (mainCustomId == ItemId.BINCHOTAN || mainCustomId == ItemId.YUNOHANA)),
+            keepsOwnAction = (mainHand.type.isAir && HearthInteractionDecision.offHandKeepsOwnAction(actionId)) ||
+                actionItem.persistentDataContainer.has(setupWandKey, PersistentDataType.BYTE) ||
+                actionItem.persistentDataContainer.has(lobbyItemKey, PersistentDataType.BYTE) ||
+                HearthInteractionDecision.matchesConfiguredExclusion(
+                    actionId, actionItem.type, baseDefense.hearthUpgradeConfig.ignoreRightClickItems
+                )
+        )
+        when (decision) {
+            HearthInteractionDecision.FIRE_WEAPON -> return false
+            HearthInteractionDecision.USE_ITEM -> return true
+            else -> Unit
+        }
 
         val now = System.currentTimeMillis()
         val last = lastHearthInteractMillis[player.uniqueId] ?: 0L
         if (now - last < 150L) {
-            event.isCancelled = true
-            return
+            cancel()
+            return true
         }
         lastHearthInteractMillis[player.uniqueId] = now
-        event.isCancelled = true
+        cancel()
 
         if (temperatureService.isFrozen(player.uniqueId)) {
             openSosRateLimited(player)
-            return
+            return true
         }
 
-        val session = sessionProvider()
         if (session.phase == GamePhase.LOBBY) {
             dialogService.openLobby(player)
-            return
+            return true
         }
         if ((session.phase == GamePhase.CLEAR || session.phase == GamePhase.FAILED) && !session.springDisplay) {
             dialogService.openLatestResult(player)
-            return
+            return true
         }
-        if (session.phase == GamePhase.ACTIVE && player.uniqueId in session.getParticipants()) {
+        if (canSupply) {
             when (mainCustomId) {
                 ItemId.BINCHOTAN -> {
                     val delivery = baseDefense.deliverBinchotan(player, 1)
@@ -336,7 +344,7 @@ class DialogStationController(
                     } else {
                         player.sendActionBar(Component.text("大囲炉裏のHPと必要な薪は満たされています"))
                     }
-                    return
+                    return true
                 }
                 ItemId.YUNOHANA -> {
                     mainHand.amount -= 1
@@ -345,85 +353,78 @@ class DialogStationController(
                         temperatureService.setBodyTemperature(id, temperatureService.getBodyTemperature(id) + amount)
                     }
                     player.sendActionBar(Component.text("湯の花投入！ 大囲炉裏と近くの味方が回復"))
-                    return
+                    return true
                 }
                 else -> Unit
             }
         }
-        if (session.phase == GamePhase.ACTIVE &&
-            baseDefense.currentHearthLevel < baseDefense.hearthUpgradeConfig.maxLevel &&
-            !mainHand.type.isAir
-        ) {
-            val required = baseDefense.getRequiredCostsForNextLevel()
-            val isYaminabe = ItemFactory.isYaminabe(mainHand)
-            val category = HearthCostCategory.resolveMatchingCategory(
-                itemId = mainCustomId,
-                material = mainHand.type,
-                isYaminabe = isYaminabe,
-                neededCosts = required,
-                delivered = baseDefense.hearthUpgradeTracker.getDeliveredSnapshot()
-            )
-            if (category != null) {
-                when (val outcome = baseDefense.deliverUpgradeMaterial(category, mainHand.amount)) {
-                    is DeliveryOutcome.Delivered -> {
-                        if (outcome.remainedInHand <= 0) {
-                            player.inventory.setItemInMainHand(null)
-                        } else {
-                            mainHand.amount = outcome.remainedInHand
-                        }
-                        val fxLoc = region.center().toLocation(player.world)
-                        player.world.spawnParticle(Particle.FLAME, fxLoc, 10, 0.4, 0.3, 0.4, 0.03)
-                        player.playSound(fxLoc, Sound.ITEM_FIRECHARGE_USE, 0.8f, 1.15f)
-                        val remainText = baseDefense.getRequiredCostsForNextLevel().entries.joinToString(", ") { (c, r) ->
-                            "${c.displayName}${baseDefense.hearthUpgradeTracker.getDelivered(c)}/$r"
-                        }
-                        player.sendActionBar(
-                            mm.deserialize("<green>${category.displayName} +${outcome.consumed} 納品！</green> <gray>($remainText)</gray>")
-                        )
-                        return
+        if (category != null) {
+            when (val outcome = baseDefense.deliverUpgradeMaterial(category, mainHand.amount)) {
+                is DeliveryOutcome.Delivered -> {
+                    if (outcome.remainedInHand <= 0) {
+                        player.inventory.setItemInMainHand(null)
+                    } else {
+                        mainHand.amount = outcome.remainedInHand
                     }
-                    is DeliveryOutcome.LeveledUp -> {
-                        if (outcome.remainedInHand <= 0) {
-                            player.inventory.setItemInMainHand(null)
-                        } else {
-                            mainHand.amount = outcome.remainedInHand
-                        }
-                        player.sendActionBar(
-                            mm.deserialize("<gold><bold>大囲炉裏 Lv.${outcome.newLevel}「${baseDefense.currentLevelSpec.displayName}」に強化！</bold></gold>")
-                        )
-                        return
+                    val fxLoc = baseDefense.hearthRegion.center().toLocation(player.world)
+                    player.world.spawnParticle(Particle.FLAME, fxLoc, 10, 0.4, 0.3, 0.4, 0.03)
+                    player.playSound(fxLoc, Sound.ITEM_FIRECHARGE_USE, 0.8f, 1.15f)
+                    val remainText = baseDefense.getRequiredCostsForNextLevel().entries.joinToString(", ") { (c, r) ->
+                        "${c.displayName}${baseDefense.hearthUpgradeTracker.getDelivered(c)}/$r"
                     }
-                    is DeliveryOutcome.CategoryAlreadyFull -> {
-                        player.sendActionBar(mm.deserialize("<yellow>${category.displayName} は既に納品完了しています</yellow>"))
-                    }
-                    else -> Unit
+                    player.sendActionBar(
+                        mm.deserialize("<green>${category.displayName} +${outcome.consumed} 納品！</green> <gray>($remainText)</gray>")
+                    )
+                    return true
                 }
+                is DeliveryOutcome.LeveledUp -> {
+                    if (outcome.remainedInHand <= 0) {
+                        player.inventory.setItemInMainHand(null)
+                    } else {
+                        mainHand.amount = outcome.remainedInHand
+                    }
+                    player.sendActionBar(
+                        mm.deserialize("<gold><bold>大囲炉裏 Lv.${outcome.newLevel}「${baseDefense.currentLevelSpec.displayName}」に強化！</bold></gold>")
+                    )
+                    return true
+                }
+                is DeliveryOutcome.CategoryAlreadyFull -> {
+                    player.sendActionBar(mm.deserialize("<yellow>${category.displayName} は既に納品完了しています</yellow>"))
+                }
+                else -> Unit
             }
         }
 
         dialogService.openBaseDashboard(player)
+        return true
     }
 
-    @EventHandler(priority = EventPriority.NORMAL)
+    @EventHandler(priority = EventPriority.NORMAL, ignoreCancelled = true)
     fun onStationInteract(event: PlayerInteractEntityEvent) {
         if (sessionProvider().springDisplay) return
         if (event.hand != EquipmentSlot.HAND) return
         val entity = event.rightClicked as? Interaction ?: return
         val typeRaw = entity.persistentDataContainer.get(PdcKeys.STATION_TYPE, PersistentDataType.STRING) ?: return
         val player = event.player
+        if (entity.persistentDataContainer.has(HEARTH_HITBOX_KEY, PersistentDataType.BYTE)) {
+            val baseDefense = baseDefenseProvider() as? BaseDefenseServiceImpl ?: return
+            if (handleHearthHit(player, baseDefense) { event.isCancelled = true }) {
+                // 手持ちの発動を優先する場合も、武器側では処理しない。
+                event.isCancelled = true
+            }
+            return
+        }
 
         if (temperatureService.isFrozen(player.uniqueId)) {
+            event.isCancelled = true
             openSosRateLimited(player)
             return
         }
 
-        // 武器を持っている間は画面を開かない（射撃は武器側が行う）
-        if (WeaponAim.yieldsToWeapon(typeRaw) && isRangedWeapon(player.inventory.itemInMainHand)) return
-
         when (typeRaw) {
             StationType.HEARTH.name -> {
                 val isDashboardOnly = entity.persistentDataContainer.get(DASHBOARD_ONLY_KEY, PersistentDataType.BYTE) == 1.toByte()
-                if (isDashboardOnly) {
+                if (isDashboardOnly && !canFirePrimary(player)) {
                     event.isCancelled = true
                     val session = sessionProvider()
                     if (session.phase == GamePhase.LOBBY) {
@@ -436,6 +437,7 @@ class DialogStationController(
                 }
             }
             StationType.GATE_THERMOMETER.name -> {
+                if (HearthInteractionDecision.isRangedWeapon(skillService.identifyItem(player.inventory.itemInMainHand))) return
                 event.isCancelled = true
                 dialogService.openColdDiagnosis(player)
             }
@@ -445,8 +447,11 @@ class DialogStationController(
     private fun isOtherStation(entity: Entity): Boolean =
         entity is Interaction && !entity.persistentDataContainer.has(HEARTH_HITBOX_KEY, PersistentDataType.BYTE)
 
-    private fun isRangedWeapon(item: ItemStack): Boolean =
-        skillService.identifyItem(item).let { it == ItemId.MOCHI_LAUNCHER || it == ItemId.BEAN_MACHINE_GUN }
+    private fun canFirePrimary(player: Player): Boolean = when (val handler = weaponRegistry.resolveHeldWeapon(player)) {
+        is MochiLauncherHandler -> handler.canFirePrimary(player)
+        is BeanMachineGunHandler -> handler.canFirePrimary(player)
+        else -> false
+    }
 
     @EventHandler
     fun onFrozenSneak(event: PlayerToggleSneakEvent) {

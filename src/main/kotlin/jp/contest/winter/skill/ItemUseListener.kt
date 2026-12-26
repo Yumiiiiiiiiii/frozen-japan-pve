@@ -1,5 +1,6 @@
 package jp.contest.winter.skill
 
+import com.destroystokyo.paper.event.player.PlayerArmorChangeEvent
 import jp.contest.winter.core.SessionDrops
 import jp.contest.winter.api.ItemId
 import jp.contest.winter.api.ItemCategory
@@ -7,7 +8,6 @@ import jp.contest.winter.api.GamePhase
 import jp.contest.winter.api.PdcKeys
 import jp.contest.winter.api.SessionService
 import jp.contest.winter.temp.TemperatureServiceImpl
-import jp.contest.winter.world.BaseDefenseServiceImpl
 import net.kyori.adventure.text.minimessage.MiniMessage
 import org.bukkit.GameMode
 import org.bukkit.Material
@@ -21,8 +21,12 @@ import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
 import org.bukkit.event.block.Action
 import org.bukkit.event.entity.EntityPotionEffectEvent
+import org.bukkit.event.inventory.ClickType
+import org.bukkit.event.inventory.InventoryAction
+import org.bukkit.event.inventory.InventoryClickEvent
+import org.bukkit.event.inventory.InventoryDragEvent
+import org.bukkit.event.inventory.InventoryType
 import org.bukkit.event.player.PlayerChangedWorldEvent
-import org.bukkit.event.player.PlayerInteractEntityEvent
 import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.event.player.PlayerItemConsumeEvent
 import org.bukkit.event.player.PlayerJoinEvent
@@ -30,6 +34,7 @@ import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.inventory.EquipmentSlot
 import org.bukkit.inventory.ItemStack
 import org.bukkit.persistence.PersistentDataType
+import org.bukkit.plugin.java.JavaPlugin
 import org.bukkit.potion.PotionEffect
 import org.bukkit.potion.PotionEffectType
 import java.util.UUID
@@ -38,9 +43,9 @@ import java.util.UUID
  * カスタム料理の飲食効果と、福袋・防寒着・生の食材の使用操作を処理するリスナー。
  */
 class ItemUseListener(
+    private val plugin: JavaPlugin,
     private val skillService: SkillServiceImpl,
     private val temperatureService: TemperatureServiceImpl,
-    private val baseDefenseService: BaseDefenseServiceImpl,
     private val sessionService: SessionService,
     private val inStageWorld: (Player) -> Boolean,
     private val isDownedProvider: (UUID) -> Boolean = { false }
@@ -50,6 +55,8 @@ class ItemUseListener(
     private val quitSessionKey = NamespacedKey(PdcKeys.NAMESPACE, "item_quit_session")
     private val foodPotions = mutableMapOf<UUID, MutableSet<PotionEffectType>>()
     private var applyingFoodPotion = false
+    private val coatEquipGuard = WinterCoatEquipGuard()
+    private val pendingManualCoats = mutableMapOf<UUID, ItemStack>()
 
     @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
     fun validateConsumption(event: PlayerItemConsumeEvent) {
@@ -182,6 +189,7 @@ class ItemUseListener(
     fun onQuit(event: PlayerQuitEvent) {
         val player = event.player
         clearFoodPotions(player)
+        pendingManualCoats.remove(player.uniqueId)
         if (player.uniqueId in sessionService.getParticipants()) {
             player.persistentDataContainer.set(quitSessionKey, PersistentDataType.STRING, sessionService.sessionId)
         }
@@ -270,68 +278,129 @@ class ItemUseListener(
         if (!WinterCoatLogic.isMainCoatItem(itemId)) return
 
         event.isCancelled = true
-        val player = event.player
-        if (temperatureService.isFrozen(player.uniqueId) || isDownedProvider(player.uniqueId)) {
-            player.sendActionBar(mm.deserialize("<red>行動不能中は装備を変更できません</red>"))
-            return
-        }
-
-        val targetTier = WinterCoatLogic.coatTierOf(itemId) ?: return
-        val inv = player.inventory
-        val currentStacks = mapOf(
-            ArmorSlotKind.HEAD to inv.helmet,
-            ArmorSlotKind.CHEST to inv.chestplate,
-            ArmorSlotKind.LEGS to inv.leggings,
-            ArmorSlotKind.FEET to inv.boots
-        )
-        val currentIds = currentStacks.mapValues { (_, stack) -> skillService.identifyItem(stack) }
-        val plan = WinterCoatLogic.planFullEquip(targetTier, currentIds)
-        if (plan.alreadyEquipped) {
-            player.sendActionBar(mm.deserialize("<yellow>すでに全身「${itemId.displayName}」を装着しています</yellow>"))
-            return
-        }
-
-        // 手持ちの防寒着を1個消費
-        if (held.amount <= 1) {
-            if (hand == EquipmentSlot.HAND) inv.setItemInMainHand(null) else inv.setItemInOffHand(null)
-        } else {
-            held.amount -= 1
-        }
-
-        // インベントリ内に残っている付随サブパーツを整理（増殖防止）
-        skillService.cleanupCompanionCoatSubParts(player, 1)
-        skillService.cleanupCompanionCoatSubParts(player, 2)
-
-        // 既存スロットの非サブパーツ（バニラ防具や旧代表防寒着）を安全に退避
-        val toReturn = mutableListOf<ItemStack>()
-        for (slot in plan.slotsToReturn) {
-            val existing = currentStacks[slot] ?: continue
-            if (!existing.type.isAir) toReturn.add(existing.clone())
-        }
-
-        // 全身4部位を装着
-        inv.setHelmet(skillService.createItem(plan.piecesToEquip.getValue(ArmorSlotKind.HEAD), 1))
-        inv.setChestplate(skillService.createItem(plan.piecesToEquip.getValue(ArmorSlotKind.CHEST), 1))
-        inv.setLeggings(skillService.createItem(plan.piecesToEquip.getValue(ArmorSlotKind.LEGS), 1))
-        inv.setBoots(skillService.createItem(plan.piecesToEquip.getValue(ArmorSlotKind.FEET), 1))
-
-        if (toReturn.isNotEmpty()) {
-            val leftovers = inv.addItem(*toReturn.toTypedArray())
-            leftovers.values.forEach { player.world.dropItemNaturally(player.location, it) }
-        }
-
-        val bonus = WinterCoatLogic.totalBonusC(targetTier).toInt()
-        val equipSound = if (targetTier >= 2) Sound.ITEM_ARMOR_EQUIP_CHAIN else Sound.ITEM_ARMOR_EQUIP_LEATHER
-        player.playSound(player.location, equipSound, 1.0f, 1.05f)
-        player.sendActionBar(
-            mm.deserialize("<aqua><bold>${itemId.displayName}</bold></aqua> <green>を全身に装着しました！</green> <aqua>(耐寒 +${bonus}℃)</aqua>")
-        )
+        equipFullWinterCoatSet(event.player, held, itemId, hand)
     }
 
-    @EventHandler(priority = EventPriority.HIGH)
-    fun onHearthFirewoodInteract(event: PlayerInteractEntityEvent) {
-        // 大囲炉裏は InteractionEntity を廃止し DialogStationController の PlayerInteractEvent（分割納品）へ一本化
-        return
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onCoatInventoryClick(event: InventoryClickEvent) {
+        val player = event.whoClicked as? Player ?: return
+        if (event.view.type != InventoryType.CRAFTING && event.view.type != InventoryType.CREATIVE) return
+        val incoming = when {
+            event.action == InventoryAction.MOVE_TO_OTHER_INVENTORY &&
+                event.clickedInventory == player.inventory && player.inventory.getItem(EquipmentSlot.CHEST).type.isAir ->
+                event.currentItem
+            event.slotType != InventoryType.SlotType.ARMOR || event.slot != CHEST_INVENTORY_SLOT -> return
+            event.action == InventoryAction.HOTBAR_SWAP && event.click == ClickType.NUMBER_KEY ->
+                player.inventory.getItem(event.hotbarButton)
+            event.action == InventoryAction.HOTBAR_SWAP && event.click == ClickType.SWAP_OFFHAND ->
+                player.inventory.itemInOffHand
+            event.action in cursorEquipActions -> event.cursor
+            else -> return
+        }
+        queueManualCoat(player, incoming)
+    }
+
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
+    fun onCoatInventoryDrag(event: InventoryDragEvent) {
+        val player = event.whoClicked as? Player ?: return
+        val incoming = event.newItems.entries.firstOrNull { (rawSlot, _) ->
+            event.view.getSlotType(rawSlot) == InventoryType.SlotType.ARMOR &&
+                event.view.convertSlot(rawSlot) == CHEST_INVENTORY_SLOT
+        }?.value
+        queueManualCoat(player, incoming)
+    }
+
+    @EventHandler
+    fun onArmorChanged(event: PlayerArmorChangeEvent) {
+        val player = event.player
+        if (event.slot != EquipmentSlot.CHEST || coatEquipGuard.isEquipping(player.uniqueId)) return
+        val expected = pendingManualCoats[player.uniqueId] ?: return
+        if (event.newItem.isSimilar(expected)) applyManualCoat(player, expected)
+    }
+
+    private fun queueManualCoat(player: Player, incoming: ItemStack?) {
+        if (incoming == null || !WinterCoatLogic.isMainCoatItem(skillService.identifyItem(incoming))) return
+        val expected = incoming.clone()
+        pendingManualCoats[player.uniqueId] = expected
+        // 同じ種類・状態の胴を交換すると装備変更通知が来ない場合もある。
+        plugin.server.scheduler.runTask(plugin, Runnable { applyManualCoat(player, expected) })
+    }
+
+    private fun applyManualCoat(player: Player, expected: ItemStack) {
+        val id = player.uniqueId
+        if (pendingManualCoats[id] !== expected) return
+        pendingManualCoats.remove(id)
+        if (!player.isOnline || player.isDead) return
+        val itemId = skillService.identifyItem(expected) ?: return
+        equipFullWinterCoatSet(player, expected, itemId, EquipmentSlot.CHEST)
+    }
+
+    private fun equipFullWinterCoatSet(player: Player, coatItem: ItemStack, itemId: ItemId, source: EquipmentSlot) {
+        val tier = WinterCoatLogic.coatTierOf(itemId) ?: return
+        val inv = player.inventory
+        val sourceItem = inv.getItem(source)
+        if (!sourceItem.isSimilar(coatItem) || skillService.identifyItem(sourceItem) != itemId) return
+        if (temperatureService.isFrozen(player.uniqueId) || isDownedProvider(player.uniqueId)) {
+            player.sendActionBar(mm.deserialize("<red>行動不能中は防寒着を装備できません</red>"))
+            return
+        }
+
+        coatEquipGuard.equip(player.uniqueId) {
+            val currentStacks = coatSlots.mapNotNull { (kind, slot) ->
+                inv.getItem(slot).takeUnless { it.type.isAir }?.let { kind to it }
+            }.toMap()
+            val chestAlreadyPlaced = source == EquipmentSlot.CHEST
+            val plan = WinterCoatLogic.planFullEquip(tier, currentStacks.mapValues { skillService.identifyItem(it.value) }, chestAlreadyPlaced)
+            if (plan.alreadyEquipped) {
+                if (!chestAlreadyPlaced) {
+                    player.sendActionBar(mm.deserialize("<yellow>すでに全身「${itemId.displayName}」を装備しています</yellow>"))
+                }
+                return@equip
+            }
+
+            val displaced = plan.slotsToReturn.map { currentStacks.getValue(it).clone() }
+            val chest = sourceItem.clone().apply { amount = 1 }
+            if (!chestAlreadyPlaced) {
+                val remaining = sourceItem.clone().apply { amount -= 1 }
+                inv.setItem(source, remaining.takeIf { it.amount > 0 })
+            }
+            skillService.cleanupCompanionCoatSubParts(player, 1)
+            skillService.cleanupCompanionCoatSubParts(player, 2)
+            if (WinterCoatLogic.isCompanionSubPart(ItemFactory.identifyItem(player.itemOnCursor))) {
+                player.setItemOnCursor(null)
+            }
+
+            if (!chestAlreadyPlaced) inv.setItem(EquipmentSlot.CHEST, chest)
+            for ((kind, slot) in coatSlots) {
+                if (slot == EquipmentSlot.CHEST) continue
+                inv.setItem(slot, skillService.createItem(plan.piecesToEquip.getValue(kind), 1))
+            }
+            if (displaced.isNotEmpty()) {
+                inv.addItem(*displaced.toTypedArray()).values.forEach {
+                    player.world.dropItemNaturally(player.location, it)
+                }
+            }
+
+            val bonus = WinterCoatLogic.totalBonusC(tier).toInt()
+            val equipSound = if (tier >= 2) Sound.ITEM_ARMOR_EQUIP_CHAIN else Sound.ITEM_ARMOR_EQUIP_LEATHER
+            player.playSound(player.location, equipSound, 1.0f, 1.05f)
+            player.sendActionBar(mm.deserialize(
+                "<aqua><bold>${itemId.displayName}</bold></aqua> <green>を全身に装備しました。</green> <aqua>(耐寒+${bonus}℃)</aqua>"
+            ))
+        }
+    }
+
+    private companion object {
+        const val CHEST_INVENTORY_SLOT = 38
+        val cursorEquipActions = setOf(
+            InventoryAction.PLACE_ALL, InventoryAction.PLACE_ONE, InventoryAction.PLACE_SOME, InventoryAction.SWAP_WITH_CURSOR
+        )
+        val coatSlots = mapOf(
+            ArmorSlotKind.HEAD to EquipmentSlot.HEAD,
+            ArmorSlotKind.CHEST to EquipmentSlot.CHEST,
+            ArmorSlotKind.LEGS to EquipmentSlot.LEGS,
+            ArmorSlotKind.FEET to EquipmentSlot.FEET
+        )
     }
 
     private fun healPlayer(player: Player, amount: Double) {

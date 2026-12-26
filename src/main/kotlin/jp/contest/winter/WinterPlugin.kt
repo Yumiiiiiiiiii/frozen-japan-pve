@@ -460,13 +460,14 @@ class WinterPlugin : JavaPlugin() {
         dialogStationController = DialogStationController(
             plugin = this,
             configProvider = configProvider,
-            dashboardAnchorProvider = { mapConfigManager.dashboardAnchor?.let(mapConfigManager.placement::shift) },
+            dashboardAnchorProvider = { stage -> mapConfigManager.dashboardAnchor?.let { mapConfigManager.mapper.toStagePoint(it, stage) } },
             sessionProvider = { sessionImpl },
             baseDefenseProvider = { baseDefenseService },
             mapStageService = mapStageService,
             temperatureService = temperatureService,
             skillService = skillService,
-            dialogService = dialogService
+            dialogService = dialogService,
+            weaponRegistry = weaponRegistry
         )
         setupWandController = SetupWandController(this, mapConfigManager) {
             sessionImpl.phase == jp.contest.winter.api.GamePhase.LOBBY
@@ -500,9 +501,9 @@ class WinterPlugin : JavaPlugin() {
         }
 
         val itemUseListener = ItemUseListener(
+            plugin = this,
             skillService = skillService,
             temperatureService = temperatureService,
-            baseDefenseService = baseDefenseService,
             sessionService = sessionProxy,
             inStageWorld = { it.world == mapStageService.getWorld(sessionImpl.currentStage) },
             isDownedProvider = playerDownedService::isDowned
@@ -553,7 +554,10 @@ class WinterPlugin : JavaPlugin() {
         WeaponDebug.enabled = launcherConfig.getBoolean("debug-log", false)
         WeaponDebug.sink = logger::info
         twoHandedStance = TwoHandedStanceService(this, skillService, launcherConfig.getBoolean("two-handed.pose", true))
-        val weaponUseListener = WeaponUseListener(weaponRegistry, skillService, combatService::isAttributedWeaponDamage)
+        val weaponUseListener = WeaponUseListener(
+            weaponRegistry, skillService, combatService::isAttributedWeaponDamage,
+            dialogStationController::handleHearthRightClick
+        )
 
         val rollback = baseDefenseService.rollback
         caveGenerator = CaveGeneratorService(this, mapConfigManager, mapStageService, chunkTickets) {
@@ -911,13 +915,13 @@ class WinterPlugin : JavaPlugin() {
         server.pluginManager.registerEvents(sessionImpl, this)
         server.pluginManager.registerEvents(baseDefenseImpl, this)
         server.pluginManager.registerEvents(sleepController, this)
+        server.pluginManager.registerEvents(weaponUseListener, this)
         server.pluginManager.registerEvents(temperatureImpl, this)
         server.pluginManager.registerEvents(playerDownedService, this)
         server.pluginManager.registerEvents(hudImpl, this)
         server.pluginManager.registerEvents(dialogService, this)
         server.pluginManager.registerEvents(itemUseListener, this)
         server.pluginManager.registerEvents(VanillaItemGuard(sessionProxy), this)
-        server.pluginManager.registerEvents(weaponUseListener, this)
         server.pluginManager.registerEvents(twoHandedStance, this)
         twoHandedStance.onEnable()
         server.pluginManager.registerEvents(combatService, this)

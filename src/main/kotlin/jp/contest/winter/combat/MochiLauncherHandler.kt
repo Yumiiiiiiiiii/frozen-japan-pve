@@ -67,6 +67,26 @@ class MochiLauncherHandler(
     private val lastDryFireNoticeMillis = mutableMapOf<UUID, Long>()
     private val preferredAmmoByPlayer = mutableMapOf<UUID, MochiAmmoType>()
 
+    internal fun canFirePrimary(player: Player): Boolean =
+        !sessionService.springDisplay && !player.isDead && !player.isSneaking &&
+            !temperatureService.isFrozen(player.uniqueId) && !sessionService.isSleeping(player.uniqueId) &&
+            CombatLogic.canFireWeapon(System.currentTimeMillis(), lastFiredMillis[player.uniqueId]) &&
+            selectAmmo(player).ammoType != null
+
+    private fun selectAmmo(player: Player): MochiAmmoSelection {
+        val preferred = preferredAmmoByPlayer[player.uniqueId] ?: MochiAmmoType.FRESH
+        val freshCount = skillService.countItem(player, ItemId.FRESH_MOCHI)
+        val roastedCount = skillService.countItem(player, ItemId.ROASTED_MOCHI)
+        val zundaCount = skillService.countItem(player, ItemId.ZUNDA_MOCHI)
+        return CombatLogic.selectMochiAmmo(
+            isCreative = player.gameMode == GameMode.CREATIVE,
+            preferred = preferred,
+            freshCount = freshCount,
+            roastedCount = roastedCount,
+            zundaCount = zundaCount
+        )
+    }
+
     override fun onPrimaryUse(player: Player, itemStack: ItemStack): Boolean {
         if (sessionService.springDisplay) return true
         val id = player.uniqueId
@@ -107,17 +127,7 @@ class MochiLauncherHandler(
             return true
         }
 
-        val preferred = preferredAmmoByPlayer[id] ?: MochiAmmoType.FRESH
-        val freshCount = skillService.countItem(player, ItemId.FRESH_MOCHI)
-        val roastedCount = skillService.countItem(player, ItemId.ROASTED_MOCHI)
-        val zundaCount = skillService.countItem(player, ItemId.ZUNDA_MOCHI)
-        val selection = CombatLogic.selectMochiAmmo(
-            isCreative = player.gameMode == GameMode.CREATIVE,
-            preferred = preferred,
-            freshCount = freshCount,
-            roastedCount = roastedCount,
-            zundaCount = zundaCount
-        )
+        val selection = selectAmmo(player)
         if (selection.check == AmmoCheckResult.OUT_OF_AMMO || selection.ammoType == null) {
             WeaponDebug.log(player, FireResult.NO_AMMO)
             player.playSound(player.location, Sound.BLOCK_DISPENSER_FAIL, 0.9f, 1.35f)
@@ -351,13 +361,16 @@ class MochiLauncherHandler(
 class WeaponUseListener(
     private val weaponRegistry: WeaponRegistry,
     private val skillService: SkillService,
-    private val isAttributedWeaponDamage: () -> Boolean
+    private val isAttributedWeaponDamage: () -> Boolean,
+    private val handleHearthRightClick: (PlayerInteractEvent) -> Boolean
 ) : Listener {
 
     @EventHandler(priority = EventPriority.HIGH)
     fun onPlayerInteract(event: PlayerInteractEvent) {
         if (event.hand != EquipmentSlot.HAND) return
         val player = event.player
+        if ((event.action == Action.RIGHT_CLICK_AIR || event.action == Action.RIGHT_CLICK_BLOCK) &&
+            handleHearthRightClick(event)) return
         val handler = weaponRegistry.resolveHeldWeapon(player) ?: return
         val item = ensureUpToDateBaseMaterial(player, player.inventory.itemInMainHand, handler.weaponItemId)
 
@@ -384,18 +397,18 @@ class WeaponUseListener(
     }
 
     /**
-     * 囲炉裏の管理画面やゲート温度計を直接右クリックした場合も、武器を持っていれば発射する。
-     * 画面側は武器を持っている間は開かない。
+     * 設備側がクリックを処理しなかった場合は射撃へ回す。
      */
     @EventHandler(priority = EventPriority.HIGH)
     fun onStationEntity(event: PlayerInteractEntityEvent) {
         if (event.hand != EquipmentSlot.HAND) return
         val station = event.rightClicked as? Interaction ?: return
-        if (!WeaponAim.yieldsToWeapon(stationTypeOf(station))) return
+        if (event.isCancelled || !WeaponAim.yieldsToWeapon(stationTypeOf(station))) return
         val player = event.player
         val handler = weaponRegistry.resolveHeldWeapon(player) ?: return
         event.isCancelled = true
-        handler.onPrimaryUse(player, player.inventory.itemInMainHand)
+        val item = ensureUpToDateBaseMaterial(player, player.inventory.itemInMainHand, handler.weaponItemId)
+        handler.onPrimaryUse(player, item)
     }
 
     /**

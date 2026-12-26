@@ -2,11 +2,11 @@ package jp.contest.winter.skill
 
 import jp.contest.winter.api.ItemId
 import jp.contest.winter.temp.ColdItemValues
-import jp.contest.winter.world.HearthWeaponGuard
 import org.junit.jupiter.api.Assertions.assertEquals
 import org.junit.jupiter.api.Assertions.assertFalse
 import org.junit.jupiter.api.Assertions.assertTrue
 import org.junit.jupiter.api.Test
+import java.util.UUID
 
 class WinterCoatAndStarterLogicTest {
 
@@ -85,18 +85,64 @@ class WinterCoatAndStarterLogicTest {
         val mixedVanilla = mapOf<ArmorSlotKind, ItemId?>(
             ArmorSlotKind.HEAD to null,
             ArmorSlotKind.CHEST to ItemId.WINTER_COAT_T1,
-            ArmorSlotKind.LEGS to null,
-            ArmorSlotKind.FEET to null
+            ArmorSlotKind.LEGS to null
         )
         val plan = WinterCoatLogic.planFullEquip(1, mixedVanilla)
         assertFalse(plan.alreadyEquipped)
-        assertEquals(setOf(ArmorSlotKind.CHEST), plan.slotsToReturn)
+        assertEquals(setOf(ArmorSlotKind.HEAD, ArmorSlotKind.CHEST, ArmorSlotKind.LEGS), plan.slotsToReturn)
     }
 
     @Test
-    fun `starter blade and winter coats are ignored by hearth right click guard`() {
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(ItemId.STARTER_WINTER_BLADE, ItemId.STARTER_WINTER_BLADE.baseMaterial))
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(ItemId.WINTER_COAT_T1, ItemId.WINTER_COAT_T1.baseMaterial))
-        assertTrue(HearthWeaponGuard.shouldIgnoreRightClick(ItemId.WINTER_COAT_T2, ItemId.WINTER_COAT_T2.baseMaterial))
+    fun `manual placement of either chest starts a full set and returns only displaced vanilla pieces`() {
+        for (tier in 1..2) {
+            val otherTier = 3 - tier
+            val incoming = WinterCoatLogic.pieceItemId(tier, ArmorSlotKind.CHEST)
+            val armor = mapOf(
+                ArmorSlotKind.CHEST to incoming,
+                ArmorSlotKind.HEAD to null,
+                ArmorSlotKind.LEGS to WinterCoatLogic.pieceItemId(otherTier, ArmorSlotKind.LEGS)
+            )
+            val plan = WinterCoatLogic.planFullEquip(tier, armor, chestAlreadyPlaced = true)
+
+            assertFalse(plan.alreadyEquipped)
+            assertEquals(WinterCoatLogic.fullSetMap(tier), plan.piecesToEquip)
+            assertEquals(incoming, plan.piecesToEquip[ArmorSlotKind.CHEST])
+            assertEquals(setOf(ArmorSlotKind.HEAD), plan.slotsToReturn)
+            assertEquals(setOf(ArmorSlotKind.LEGS), plan.slotsToDiscardSubParts)
+        }
+    }
+
+    @Test
+    fun `repeated manual equip returns nothing and reequipping after a removal returns only the replacement armor`() {
+        val full = WinterCoatLogic.fullSetMap(2)
+        val duplicate = WinterCoatLogic.planFullEquip(2, full, chestAlreadyPlaced = true)
+        assertTrue(duplicate.alreadyEquipped)
+        assertTrue(duplicate.slotsToReturn.isEmpty())
+
+        val afterUnequip = full - ArmorSlotKind.HEAD
+        val reequipped = WinterCoatLogic.planFullEquip(2, afterUnequip, chestAlreadyPlaced = true)
+        assertTrue(reequipped.slotsToReturn.isEmpty())
+        assertEquals(setOf(ArmorSlotKind.LEGS, ArmorSlotKind.FEET), reequipped.slotsToDiscardSubParts)
+
+        val afterVanillaReplacement = afterUnequip + (ArmorSlotKind.HEAD to null)
+        val replaced = WinterCoatLogic.planFullEquip(2, afterVanillaReplacement, chestAlreadyPlaced = true)
+        assertEquals(setOf(ArmorSlotKind.HEAD), replaced.slotsToReturn)
+    }
+
+    @Test
+    fun `coat guard blocks recursive equip for the same player and releases after application`() {
+        val guard = WinterCoatEquipGuard()
+        val player = UUID.randomUUID()
+        val other = UUID.randomUUID()
+        val applied = mutableListOf<UUID>()
+        guard.equip(player) {
+            assertTrue(guard.isEquipping(player))
+            applied.add(player)
+            guard.equip(player) { applied.add(player) }
+            guard.equip(other) { applied.add(other) }
+        }
+        assertFalse(guard.isEquipping(player))
+        guard.equip(player) { applied.add(player) }
+        assertEquals(listOf(player, other, player), applied)
     }
 }

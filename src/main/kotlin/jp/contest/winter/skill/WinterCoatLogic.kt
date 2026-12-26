@@ -1,6 +1,7 @@
 package jp.contest.winter.skill
 
 import jp.contest.winter.api.ItemId
+import java.util.UUID
 
 /**
  * 防寒着4部位のスロット区分。
@@ -91,7 +92,8 @@ object WinterCoatLogic {
      */
     fun planFullEquip(
         targetTier: Int,
-        currentArmor: Map<ArmorSlotKind, ItemId?>
+        currentArmor: Map<ArmorSlotKind, ItemId?>,
+        chestAlreadyPlaced: Boolean = false
     ): FullEquipPlan {
         val targetPieces = fullSetMap(targetTier)
         val alreadyEquipped = ArmorSlotKind.entries.all { slot ->
@@ -109,8 +111,9 @@ object WinterCoatLogic {
 
         val toReturn = linkedSetOf<ArmorSlotKind>()
         val toDiscard = linkedSetOf<ArmorSlotKind>()
-        for (slot in ArmorSlotKind.entries) {
-            val existing = currentArmor[slot] ?: continue
+        for (slot in currentArmor.keys) {
+            if (chestAlreadyPlaced && slot == ArmorSlotKind.CHEST) continue
+            val existing = currentArmor[slot]
             if (isCompanionSubPart(existing)) {
                 toDiscard.add(slot)
             } else {
@@ -125,5 +128,21 @@ object WinterCoatLogic {
             slotsToReturn = toReturn,
             slotsToDiscardSubParts = toDiscard
         )
+    }
+}
+
+/** 装備反映中に発火した同一プレイヤーのイベントを無視する。 */
+internal class WinterCoatEquipGuard {
+    private val equippingPlayers = mutableSetOf<UUID>()
+
+    fun isEquipping(playerId: UUID): Boolean = playerId in equippingPlayers
+
+    fun equip(playerId: UUID, apply: () -> Unit) {
+        if (!equippingPlayers.add(playerId)) return
+        try {
+            apply()
+        } finally {
+            equippingPlayers.remove(playerId)
+        }
     }
 }
