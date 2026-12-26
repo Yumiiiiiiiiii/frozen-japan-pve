@@ -808,6 +808,7 @@ class WinterPlugin : JavaPlugin() {
         server.pluginManager.registerEvents(mochiUsuStation, this)
         server.pluginManager.registerEvents(shrineBoxStation, this)
         server.pluginManager.registerEvents(dialogStationController, this)
+        server.pluginManager.registerEvents(hearthVisualService, this)
         server.pluginManager.registerEvents(setupWandController, this)
         server.pluginManager.registerEvents(lobbyItemController, this)
         server.pluginManager.registerEvents(resourcePackService, this)
