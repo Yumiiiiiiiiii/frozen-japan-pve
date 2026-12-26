@@ -65,9 +65,16 @@ class DialogStationController(
     private val dialogService: DialogService
 ) : WinterService, Listener {
 
+    companion object {
+        /** このキーを持つ大囲炉裏の当たり判定は、拠点の画面を開くだけ。 */
+        internal val DASHBOARD_ONLY_KEY = NamespacedKey(PdcKeys.NAMESPACE, "winter_dashboard_only")
+
+        /** 大囲炉裏自身の当たり判定の印。手前の別の設備を探すときは無視する。 */
+        internal val HEARTH_HITBOX_KEY = NamespacedKey(PdcKeys.NAMESPACE, "winter_hearth_hitbox")
+    }
+
     private val config: GameConfig get() = configProvider()
     private val mm = MiniMessage.miniMessage()
-    private val dashboardOnlyKey = NamespacedKey(PdcKeys.NAMESPACE, "winter_dashboard_only")
     private val setupWandKey = NamespacedKey(PdcKeys.NAMESPACE, "winter_setup_wand")
     private val lobbyItemKey = NamespacedKey(PdcKeys.NAMESPACE, "winter_lobby_menu_item")
 
@@ -126,7 +133,7 @@ class DialogStationController(
                 entity.persistentDataContainer.set(PdcKeys.SESSION_ID, PersistentDataType.STRING, sessionId)
                 entity.persistentDataContainer.set(PdcKeys.STATION_TYPE, PersistentDataType.STRING, StationType.HEARTH.name)
                 entity.persistentDataContainer.set(PdcKeys.STATION_ID, PersistentDataType.STRING, "base_dashboard")
-                entity.persistentDataContainer.set(dashboardOnlyKey, PersistentDataType.BYTE, 1.toByte())
+                entity.persistentDataContainer.set(DASHBOARD_ONLY_KEY, PersistentDataType.BYTE, 1.toByte())
             }
             track(dashEntity)
 
@@ -278,14 +285,14 @@ class DialogStationController(
                 val dir = eye.direction
                 val maxDist = (block.location.add(0.5, 0.5, 0.5).distance(eye) + 0.87).coerceAtMost(5.0)
                 val dist = region.rayIntersectionDistance(eye, dir, maxDist)
-                dist != null && player.world.rayTraceEntities(eye, dir, dist) { it is Interaction } == null
+                dist != null && player.world.rayTraceEntities(eye, dir, dist) { isOtherStation(it) } == null
             }
         } else {
             val eye = player.eyeLocation
             val dir = eye.direction
             val dist = region.rayIntersectionDistance(eye, dir, 4.5) ?: return
             // 大囲炉裏より手前に他ステーション等の Interaction があればそちらを優先
-            val closerInteraction = player.world.rayTraceEntities(eye, dir, dist) { it is Interaction }
+            val closerInteraction = player.world.rayTraceEntities(eye, dir, dist) { isOtherStation(it) }
             closerInteraction == null
         }
         if (!hit) return
@@ -402,7 +409,7 @@ class DialogStationController(
 
         when (typeRaw) {
             StationType.HEARTH.name -> {
-                val isDashboardOnly = entity.persistentDataContainer.get(dashboardOnlyKey, PersistentDataType.BYTE) == 1.toByte()
+                val isDashboardOnly = entity.persistentDataContainer.get(DASHBOARD_ONLY_KEY, PersistentDataType.BYTE) == 1.toByte()
                 if (isDashboardOnly) {
                     event.isCancelled = true
                     dialogService.openBaseDashboard(player)
@@ -414,6 +421,9 @@ class DialogStationController(
             }
         }
     }
+
+    private fun isOtherStation(entity: Entity): Boolean =
+        entity is Interaction && !entity.persistentDataContainer.has(HEARTH_HITBOX_KEY, PersistentDataType.BYTE)
 
     private fun isRangedWeapon(item: ItemStack): Boolean =
         skillService.identifyItem(item).let { it == ItemId.MOCHI_LAUNCHER || it == ItemId.BEAN_MACHINE_GUN }

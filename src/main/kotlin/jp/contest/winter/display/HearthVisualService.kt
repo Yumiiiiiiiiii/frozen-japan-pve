@@ -1,5 +1,13 @@
 package jp.contest.winter.display
 
+import kotlin.math.ceil
+import org.bukkit.event.player.PlayerItemHeldEvent
+import org.bukkit.event.Listener
+import org.bukkit.event.EventHandler
+import org.bukkit.entity.Player
+import org.bukkit.entity.Interaction
+import jp.contest.winter.ui.dialog.DialogStationController
+import jp.contest.winter.api.StationType
 import jp.contest.winter.api.GamePhase
 import jp.contest.winter.api.HudService
 import jp.contest.winter.api.MapStageService
@@ -36,6 +44,7 @@ import org.joml.Quaternionf
 import org.joml.Vector3f
 import java.util.UUID
 import kotlin.math.PI
+import kotlin.math.asin
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.min
@@ -59,6 +68,16 @@ data class HearthFootprint(
 object HearthVisualLayout {
     /** 炎モデルの高さ(ブロック)。scripts/build_hearth_fire.py の寝かせた板(奥行き0.5px・傾き22.5°)に対応する。 */
     const val FLAME_MODEL_HEIGHT = 0.5f * 0.38268343f / 16f
+    /**
+     * 中央の薪の山の横の大きさ(モデルの拡大率)。炉の内寸に合わせて広がる。
+     * 5×5 を超える炉は丸太が太くなりすぎないようにゆるやかにして、周りの薪の本数を増やす。
+     */
+    fun logSpan(pit: Float): Float =
+        if (pit <= 4.4f) (pit * 0.5f).coerceAtLeast(0.8f) else min(2.2f + (pit - 4.4f) * 0.1f, 3.0f)
+
+    /** 薪の山の縦の拡大率。広い炉でも高くなりすぎないようにする。 */
+    fun logScaleY(span: Float): Float = 0.7f * min(span, 2.2f) + 0.3f * (span - 2.2f).coerceAtLeast(0f)
+
     /**
      * 選択された `HearthRegion` の水平サイズ（正方形・長方形とも）に自動フィットする寸法を算出する。
      */
@@ -134,7 +153,7 @@ class HearthVisualService(
     private val baseDefenseService: BaseDefenseServiceImpl,
     private val hudService: HudService,
     val templateManager: HearthTemplateManager
-) : WinterService {
+) : WinterService, Listener {
 
     /** 炎1つ。足元([x], [bottomY], [z])を固定して大きさと傾きだけを変える。 */
     private class FlamePart(
@@ -153,8 +172,12 @@ class HearthVisualService(
         /** 薪の山の高さ。この下は弱い火でも燃え続け、大きさの変化は上の部分にかける。 */
         val pile: Float = 0f,
         /** 井桁の中の芯の炎が、最上段の薪を突き抜けないための上限。 */
-        val maxHeight: Float = Float.MAX_VALUE
-    )
+        val maxHeight: Float = Float.MAX_VALUE,
+        /** 熾火から立つ炎の通し番号。薪の上の炎は -1。 */
+        val bed: Int = -1
+    ) {
+        var hidden = false
+    }
 
     private class EmberBed(val display: ItemDisplay, val y: Float, val sizeX: Float, val sizeZ: Float, var model: String = "")
 
@@ -164,6 +187,9 @@ class HearthVisualService(
     private val decoEntityIds = mutableListOf<UUID>()
     private val animatedFlames = mutableListOf<FlamePart>()
     private var emberBed: EmberBed? = null
+    private val hitboxes = mutableListOf<Interaction>()
+    /** 強火のときの中央の炎の先端(設置面からの高さ)。頭上表示が炎に重ならないようにする。 */
+    private var flameTop = 0f
     private var core: ItemDisplay? = null
     private var coreCold = false
     private var fireState = HearthFireState()
@@ -223,6 +249,8 @@ class HearthVisualService(
         decoEntityIds.clear()
         animatedFlames.clear()
         emberBed = null
+        hitboxes.clear()
+        flameTop = 0f
         core = null
         coreCold = false
         appliedTier = null
@@ -345,7 +373,10 @@ class HearthVisualService(
         }
 
         // 頭上 TextDisplay（炎先端のすぐ上・見上げすぎない高さ・囲炉裏サイズに応じて微スケール）
-        val textY = HearthVisualLayout.computeTextDisplayY(baseY, level, visualCfg.textHeightOffset, fp.heightScale)
+        val textY = maxOf(
+            HearthVisualLayout.computeTextDisplayY(baseY, level, visualCfg.textHeightOffset, fp.heightScale),
+            baseY + (flameTop + 0.3).coerceAtMost(7.0)
+        )
         val textScale = (1.06f + fp.heightScale * 0.14f).coerceIn(1.10f, 1.38f)
         val plateLoc = Location(world, center.x, textY, center.z)
         val (comp, key) = buildOverheadComponent()
@@ -363,6 +394,7 @@ class HearthVisualService(
         track(td)
         overheadTextRef = td
         overheadTextId = td.uniqueId
+        spawnHitboxes(origin, fp, sessionId)
         lastRenderedKey = key
 
         renderedWorldName = world.name
@@ -501,12 +533,7 @@ class HearthVisualService(
 
         val emberH = 0.07f * h
         if (PropModels.enabled) {
-            val ratio = when (level) {
-                1 -> 0.62f
-                2 -> 0.72f
-                3 -> 0.82f
-                else -> 0.90f
-            }
+            val ratio = emberRatio(level)
             spawnEmberBed(origin, pitFloorH + 0.015f, innerX * ratio, innerZ * ratio, sessionId)
         } else {
             val coalRatio = when (level) {
@@ -555,15 +582,16 @@ class HearthVisualService(
         // 5. レベルごとに劇的に増える薪の山（6本 → 14本 → 24本 → 36本）
         val fireBaseY = pitFloorH + emberH * 0.85f
         if (PropModels.enabled) {
-            val span = (min(innerX, innerZ) * 0.5f).coerceIn(0.8f, 2.2f)
-            core = spawnHearthModel(origin, "hearth_core_$level", Vector3f(0f, pitFloorH, 0f), 0f, Vector3f(span, span * 0.7f, span), sessionId)
+            val span = HearthVisualLayout.logSpan(min(innerX, innerZ))
+            val scale = Vector3f(span, HearthVisualLayout.logScaleY(span), span)
+            core = spawnHearthModel(origin, "hearth_core_$level", Vector3f(0f, pitFloorH, 0f), 0f, scale, sessionId)
         } else {
             spawnLogPile(world, origin, innerX, innerZ, fireBaseY, h, level, sessionId)
         }
 
         // 6. 炎。火傷しない表示専用
         if (PropModels.enabled) {
-            spawnModelFire(origin, min(min(innerX, innerZ), 4.4f), pitFloorH, h, level, sessionId)
+            spawnModelFire(origin, innerX, innerZ, pitFloorH, h, level, sessionId)
         } else {
             spawnLayeredFire(world, origin, innerX, innerZ, fireBaseY, h, level, sessionId)
         }
@@ -826,7 +854,7 @@ class HearthVisualService(
         if (level < 2) return
         if (PropModels.enabled) {
             val inner = min(fp.innerX, fp.innerZ)
-            val tall = HearthVisualLayout.computeFlamePeakOffset(level, fp.heightScale) * 0.62f
+            val tall = HearthVisualLayout.computeFlamePeakOffset(level, fp.heightScale) * 0.80f
             val base = 0.45f * fp.heightScale
             val rim = 0.6f * fp.heightScale
             addModelFlame(origin, "c", 0f, base, 0f, inner * 0.36f, tall, 0.4f, 0f, sessionId, soul = level >= 4, pile = rim)
@@ -849,11 +877,18 @@ class HearthVisualService(
     }
 
     /**
-     * レベルごとの炎の並び。幅は炉の内寸に対する割合なので、縁の外へは出ない。
+     * レベルごとの薪の炎の並び。幅は炉の内寸に対する割合なので、縁の外へは出ない。
      * Lv.2 以上は薪を井桁に積むので、大きな炎は山の上から立て、山の中には隙間に収まる芯だけを置く
      * (下から大きな炎を通すと、上の段の薪を板が突き抜ける)。
      */
-    private fun spawnModelFire(origin: Location, inner: Float, floorY: Float, h: Float, level: Int, sessionId: String) {
+    private fun spawnModelFire(
+        origin: Location, innerX: Float, innerZ: Float, floorY: Float, h: Float, level: Int, sessionId: String
+    ) {
+        // 薪の上の炎は薪の大きさに合わせる
+        val pit = min(innerX, innerZ)
+        val span = HearthVisualLayout.logSpan(pit)
+        val inner = min(pit, span * 2f)
+        val tallness = h
         // パックの薪モデル(hearth_core_N)の一番上の薪の高さ(px)
         val pileTop = when (level) {
             1 -> 5.2f
@@ -861,7 +896,7 @@ class HearthVisualService(
             3 -> 15.2f
             else -> 16.4f
         }
-        val pile = pileTop / 16f * 0.7f * (inner * 0.5f).coerceIn(0.8f, 2.2f)
+        val pile = pileTop / 16f * HearthVisualLayout.logScaleY(span)
         val baseY = floorY + 0.04f
         val variants = listOf("a", "b", "c")
         var index = 0
@@ -874,39 +909,143 @@ class HearthVisualService(
                 val jitter = 1f + ((index * 37 % 7) - 3) * 0.05f
                 addModelFlame(
                     origin, variants[index % 3], cos(a) * inner * radius, y, sin(a) * inner * radiusZ,
-                    inner * width * jitter, height * h * jitter, a + 0.7f, index * 1.7f, sessionId, pile = inPile
+                    inner * width * jitter, height * tallness * jitter, a + 0.7f, index * 1.7f, sessionId, pile = inPile
                 )
                 index++
             }
         }
         if (level == 1) {
-            addModelFlame(origin, "c", 0f, baseY, 0f, inner * 0.42f, 1.32f * h, 0.3f, 0f, sessionId, pile = pile)
-            ring(2, 0.06f, 0.28f, 0.98f, 0.6f, baseY, pile)
+            addModelFlame(origin, "c", 0f, baseY, 0f, inner * 0.46f, 1.90f * tallness, 0.3f, 0f, sessionId, pile = pile)
+            ring(2, 0.06f, 0.30f, 1.40f, 0.6f, baseY, pile)
+            flameTop = baseY + 1.90f * tallness * 1.2f
+            spawnOuterLogs(origin, innerX, innerZ, floorY, tallness, level, sessionId)
             return
         }
         // 先頭ほど弱い火でも残る
         val top = floorY + pile - 0.02f
         val main = when (level) {
-            2 -> 1.05f
-            3 -> 1.30f
-            else -> 1.65f
+            2 -> 1.55f
+            3 -> 1.85f
+            else -> 2.20f
         }
-        addModelFlame(origin, "a", 0f, top, 0f, inner * (0.36f + 0.05f * level), main * h, 0.3f, 0f, sessionId)
+        flameTop = top + main * tallness * 1.2f
+        addModelFlame(origin, "a", 0f, top, 0f, inner * (0.38f + 0.05f * level), main * tallness, 0.3f, 0f, sessionId)
         // 井桁の中の芯
         addModelFlame(
             origin, "b", 0f, baseY, 0f, inner * 0.24f, pile * 0.55f, 0.9f, 3.3f, sessionId,
             maxHeight = pile * 0.62f - 0.04f
         )
         when (level) {
-            2 -> ring(3, 0.13f, 0.28f, 0.68f, 0.4f, top, 0f)
+            2 -> ring(3, 0.13f, 0.30f, 1.05f, 0.4f, top, 0f)
             // Lv.3・4 の最上段は X 方向に長い2本。その上からはみ出すと炎が宙に浮いて見える
-            3 -> ring(4, 0.16f, 0.28f, 0.85f, 0.3f, top, 0f, radiusZ = 0.06f)
+            3 -> ring(4, 0.16f, 0.30f, 1.30f, 0.3f, top, 0f, radiusZ = 0.06f)
             else -> {
                 // 御神火の象徴の蒼い芯
-                addModelFlame(origin, "c", inner * 0.02f, top, inner * 0.02f, inner * 0.30f, 1.30f * h, 1.1f, 2.4f, sessionId, soul = true)
-                ring(4, 0.16f, 0.28f, 1.05f, 0.2f, top, 0f, radiusZ = 0.06f)
+                addModelFlame(origin, "c", inner * 0.02f, top, inner * 0.02f, inner * 0.30f, 1.80f * tallness, 1.1f, 2.4f, sessionId, soul = true)
+                ring(4, 0.16f, 0.30f, 1.55f, 0.2f, top, 0f, radiusZ = 0.06f)
             }
         }
+        spawnOuterLogs(origin, innerX, innerZ, floorY, tallness, level, sessionId)
+    }
+
+    /**
+     * 中央の薪の周りに並べる薪と、その上から立つ炎。
+     * 薪の太さは変えず、炉が広いほど本数と列を増やす。置く隙間がない小さな炉には置かない。
+     */
+    private fun spawnOuterLogs(
+        origin: Location, innerX: Float, innerZ: Float, floorY: Float, tallness: Float, level: Int, sessionId: String
+    ) {
+        val span = HearthVisualLayout.logSpan(min(innerX, innerZ))
+        // パックの薪モデル(hearth_core_N)の半分の幅(px)
+        val pileHalf = when (level) {
+            1 -> 9f
+            2 -> 11f
+            3 -> 13f
+            else -> 14f
+        } / 16f * span
+        // 内側の段差石の手前まで
+        val gapX = innerX * 0.5f - 0.32f - pileHalf
+        val gapZ = innerZ * 0.5f - 0.32f - pileHalf
+        val scale = span.coerceIn(1.2f, 2.0f)
+        val thick = 3.2f / 16f * scale
+        val length = 18f / 16f * scale
+
+        data class Spot(val x: Float, val z: Float, val alongX: Boolean, val sideGap: Float)
+        // 長方形の炉は辺ごとに隙間が違うので、置けるかどうかと列の数は向きごとに決める。広ければ二重
+        fun rows(gap: Float) = when {
+            gap < thick + 0.04f -> emptyList()
+            gap >= 1.3f -> listOf(0.28f, 0.76f)
+            else -> listOf(0.5f)
+        }
+        fun side(half: Float): List<Float> {
+            val count = (half * 2f / (length * 1.02f)).roundToInt().coerceAtLeast(1)
+            return List(count) { -half + half * 2f * (it + 0.5f) / count }
+        }
+        val spots = rows(gapZ).flatMap { at ->
+            val halfX = pileHalf + gapX.coerceAtLeast(0f) * at
+            val z = pileHalf + gapZ * at
+            side(halfX).flatMap { listOf(Spot(it, -z, true, gapZ), Spot(it, z, true, gapZ)) }
+        } + rows(gapX).flatMap { at ->
+            val x = pileHalf + gapX * at
+            val halfZ = pileHalf + gapZ.coerceAtLeast(0f) * at
+            side(halfZ).flatMap { listOf(Spot(-x, it, false, gapX), Spot(x, it, false, gapX)) }
+        }
+        if (spots.isEmpty()) return
+
+        val logY = floorY + 0.02f
+        spots.forEachIndexed { i, spot ->
+            // 少しずつ向きを崩す。隙間からはみ出さない角度まで
+            val room = ((spot.sideGap - thick) / length).coerceIn(0f, 0.4f)
+            val jitter = asin(room) * ((i * 37 % 7) - 3) / 3f
+            val yaw = (if (spot.alongX) 0f else (PI / 2.0).toFloat()) + jitter
+            // 角で交差する薪の面が重ならないよう、向きごとに高さをずらす
+            val y = logY + if (spot.alongX) 0f else thick * 0.12f
+            spawnLog(origin, spot.x, y, spot.z, yaw, scale, sessionId)
+            // 強化するほど上にも積む
+            if (level >= 3 && i % 3 == 0) {
+                val upperYaw = yaw - jitter * 2f
+                spawnLog(origin, spot.x, y + thick, spot.z, upperYaw, scale * 0.75f, sessionId)
+            }
+        }
+
+        // 炎は薪の上から立てる。本数が少なければ1本の薪に2つ、多ければ間引く
+        val base = when (level) {
+            1 -> 0.80f
+            2 -> 0.95f
+            3 -> 1.10f
+            else -> 1.25f
+        } * tallness
+        val perLog = if (spots.size <= 14) listOf(-0.24f, 0.24f) else listOf(0f)
+        val places = spots.flatMap { spot -> perLog.map { spot to it } }
+        val count = min(places.size, 32)
+        val variants = listOf("a", "b", "c")
+        repeat(count) { index ->
+            val (spot, along) = places[index * places.size / count]
+            val x = spot.x + if (spot.alongX) along * length else 0f
+            val z = spot.z + if (spot.alongX) 0f else along * length
+            val jitter = 1f + ((index * 37 % 7) - 3) * 0.07f
+            // 炎の絵の両脇は透明なので、置ける幅より少し広くしても中央の薪や石縁にはかからない
+            val width = (spot.sideGap * 1.2f).coerceIn(0.7f, 1.4f) * jitter.coerceAtMost(1f)
+            addModelFlame(
+                origin, variants[index % 3], x, logY + thick * 0.8f, z, width, base * jitter,
+                index * 0.9f, index * 2.3f, sessionId, bed = index
+            )
+        }
+    }
+
+    private fun spawnLog(origin: Location, x: Float, y: Float, z: Float, yaw: Float, scale: Float, sessionId: String) {
+        val display = PropModels.spawn(
+            origin, "hearth_log", sessionId,
+            PropModels.transform(Vector3f(x, y, z), Quaternionf().rotateY(yaw), Vector3f(scale, scale, scale))
+        ) { it.viewRange = 2.0f }
+        track(display)
+    }
+
+    private fun emberRatio(level: Int): Float = when (level) {
+        1 -> 0.62f
+        2 -> 0.72f
+        3 -> 0.82f
+        else -> 0.90f
     }
 
     private fun addModelFlame(
@@ -922,7 +1061,8 @@ class HearthVisualService(
         sessionId: String,
         soul: Boolean = false,
         pile: Float = 0f,
-        maxHeight: Float = Float.MAX_VALUE
+        maxHeight: Float = Float.MAX_VALUE,
+        bed: Int = -1
     ) {
         val model = "hearth_flame_${variant}_${if (soul) "soul" else "bright"}"
         val display = PropModels.spawn(origin, model, sessionId, flameTransform(x, bottomY, z, 0f, 0f, yaw, 0f)) {
@@ -930,7 +1070,7 @@ class HearthVisualService(
             it.brightness = Display.Brightness(15, 15)
         }
         track(display)
-        animatedFlames.add(FlamePart(display, x, bottomY, z, width.coerceAtLeast(0.35f), height, yaw, phase, variant, soul, model, pile, maxHeight))
+        animatedFlames.add(FlamePart(display, x, bottomY, z, width.coerceAtLeast(0.35f), height, yaw, phase, variant, soul, model, pile, maxHeight, bed))
     }
 
     private fun spawnEmberBed(origin: Location, y: Float, sizeX: Float, sizeZ: Float, sessionId: String) {
@@ -983,6 +1123,61 @@ class HearthVisualService(
         return display
     }
 
+    /**
+     * 素手の右クリックを受ける当たり判定。素手では何もない所を指しても何も送られないため置く。
+     * 武器や道具を持つ人には見せないので、攻撃や射撃の邪魔にならない。
+     */
+    private fun spawnHitboxes(origin: Location, fp: HearthFootprint, sessionId: String) {
+        // 当たり判定は正方形なので、長方形の炉は並べて覆う
+        val side = min(fp.outerX, fp.outerZ)
+        val alongX = fp.outerX >= fp.outerZ
+        val length = if (alongX) fp.outerX else fp.outerZ
+        val count = ceil(length / side).toInt().coerceAtLeast(1)
+        repeat(count) { i ->
+            val offset = if (count == 1) 0f else (length - side) * (i.toFloat() / (count - 1) - 0.5f)
+            val at = origin.clone().add(
+                (if (alongX) offset else 0f).toDouble(), 0.0, (if (alongX) 0f else offset).toDouble()
+            )
+            val box = at.world.spawn(at, Interaction::class.java) {
+                it.interactionWidth = side
+                it.interactionHeight = 2.2f * fp.heightScale
+                it.isPersistent = false
+                it.isVisibleByDefault = false
+                it.persistentDataContainer.set(PdcKeys.SESSION_ID, PersistentDataType.STRING, sessionId)
+                it.persistentDataContainer.set(PdcKeys.STATION_TYPE, PersistentDataType.STRING, StationType.HEARTH.name)
+                it.persistentDataContainer.set(DialogStationController.DASHBOARD_ONLY_KEY, PersistentDataType.BYTE, 1)
+                it.persistentDataContainer.set(DialogStationController.HEARTH_HITBOX_KEY, PersistentDataType.BYTE, 1)
+            }
+            track(box)
+            hitboxes.add(box)
+        }
+        updateHitboxViewers()
+    }
+
+    /** 素手の人にだけ当たり判定を見せる。 */
+    private fun updateHitboxViewers() {
+        val box = hitboxes.firstOrNull { it.isValid } ?: return
+        for (player in box.world.players) {
+            val bare = isBareHanded(player)
+            for (hitbox in hitboxes) {
+                if (!hitbox.isValid || player.canSee(hitbox) == bare) continue
+                if (bare) player.showEntity(plugin, hitbox) else player.hideEntity(plugin, hitbox)
+            }
+        }
+    }
+
+    private fun isBareHanded(player: Player): Boolean {
+        if (!player.inventory.itemInMainHand.type.isAir) return false
+        // オフハンドに何か持っていれば出さない(カイロや武器の使用を優先する)
+        return player.inventory.itemInOffHand.type.isAir
+    }
+
+    @EventHandler
+    fun onHeldItemChange(event: PlayerItemHeldEvent) {
+        // 持ち替えが反映された後で見直す
+        Bukkit.getScheduler().runTask(plugin, Runnable { updateHitboxViewers() })
+    }
+
     private fun track(entity: Entity) {
         decoEntities.add(entity)
         decoEntityIds.add(entity.uniqueId)
@@ -990,6 +1185,7 @@ class HearthVisualService(
 
     private fun tickLoop() {
         tickStep++
+        updateHitboxViewers()
         baseDefenseService.updateRepairDepotDisplayIfDirty()
         val session = sessionProvider()
         if (session.phase == GamePhase.CLEAR || session.phase == GamePhase.FAILED) return
@@ -1042,7 +1238,8 @@ class HearthVisualService(
         val alreadyOut = frame.tier == HearthFireTier.OUT && appliedTier == HearthFireTier.OUT
         appliedTier = frame.tier
         val t = now() * 0.11f
-        val count = animatedFlames.size
+        // 熾火の炎は末尾に足すので、薪の上の炎は先頭から連番になる
+        val count = animatedFlames.count { it.bed < 0 }
         val visible = kotlin.math.ceil(count * frame.tier.flameShare).toInt()
         val redCount = (count * frame.tier.redShare).roundToInt()
         for ((index, part) in animatedFlames.withIndex()) {
@@ -1050,7 +1247,14 @@ class HearthVisualService(
             // 消えかけの火は途切れながら燃える
             val flickeredOut = (frame.tier == HearthFireTier.DYING && Random.nextFloat() < 0.35f) ||
                 (frame.tier == HearthFireTier.WEAK && index > 0 && Random.nextFloat() < 0.15f)
-            val shown = index < visible && !flickeredOut
+            val shown = if (part.bed < 0) {
+                index < visible && !flickeredOut
+            } else {
+                floor((part.bed + 1) * frame.tier.bedShare) > floor(part.bed * frame.tier.bedShare)
+            }
+            // 消したままの炎は送り直さない
+            if (!shown && part.hidden) continue
+            part.hidden = !shown
             val wave = sin(t + part.phase) * 0.6f + sin(t * 2.3f + part.phase * 1.9f) * 0.4f
             val burning = part.pile * (frame.height * 2.2f).coerceAtMost(1f) +
                 (part.height - part.pile).coerceAtLeast(0f) * frame.height
@@ -1065,7 +1269,7 @@ class HearthVisualService(
             val display = part.display
             if (display is ItemDisplay) {
                 // 外側の炎から先に赤くする
-                val red = index >= count - redCount
+                val red = if (part.bed < 0) index >= count - redCount else frame.tier.redShare > 0f
                 val palette = if (red) "red" else if (part.soul) "soul" else "bright"
                 val model = "hearth_flame_${part.variant}_$palette"
                 if (model != part.model) {

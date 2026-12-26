@@ -10,17 +10,19 @@ enum class HearthFireTier(
     val redShare: Float,
     /** 表示する炎の割合。 */
     val flameShare: Float,
+    /** 薪の周りの熾火から立つ炎のうち、表示する割合。 */
+    val bedShare: Float,
     /** 10tickあたりの火の粉の平均数。 */
     val sparks: Float,
     /** 10tickあたりに煙が出る確率。 */
     val smoke: Float
 ) {
-    ROARING(0.80, 1.20f, 1.08f, 0f, 1f, 4.0f, 0.20f),
-    STEADY(0.50, 1.00f, 1.00f, 0f, 1f, 2.4f, 0.30f),
-    LOW(0.25, 0.74f, 0.86f, 0.5f, 1f, 1.2f, 0.45f),
-    WEAK(0.10, 0.52f, 0.68f, 1f, 0.6f, 0.5f, 0.65f),
-    DYING(0.0, 0.34f, 0.50f, 1f, 0.3f, 0.15f, 0.80f),
-    OUT(0.0, 0f, 0f, 1f, 0f, 0f, 0f)
+    ROARING(0.80, 1.20f, 1.08f, 0f, 1f, 1f, 6.0f, 0.20f),
+    STEADY(0.50, 1.00f, 1.00f, 0f, 1f, 1f, 4.0f, 0.30f),
+    LOW(0.25, 0.74f, 0.86f, 0.5f, 1f, 0.45f, 1.6f, 0.45f),
+    WEAK(0.10, 0.52f, 0.68f, 1f, 0.6f, 0f, 0.5f, 0.65f),
+    DYING(0.0, 0.34f, 0.50f, 1f, 0.3f, 0f, 0.15f, 0.80f),
+    OUT(0.0, 0f, 0f, 1f, 0f, 0f, 0f, 0f)
 }
 
 enum class HearthEmbers { HOT, DIM, ASH }
