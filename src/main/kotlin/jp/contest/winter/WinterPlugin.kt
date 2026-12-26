@@ -653,6 +653,10 @@ class WinterPlugin : JavaPlugin() {
                 80L
             )
         }
+        baseDefenseImpl.onHearthFuelAdded = { hearthVisualService.onFuelAdded() }
+        baseDefenseImpl.onHearthDamaged = { cause ->
+            if (cause == "snow_oni_boulder") hearthVisualService.onSnowHit()
+        }
         baseDefenseImpl.onHearthLevelUp = { newLevel, spec, isDebug ->
             if (!isDebug && spec.upgradeBlessingDurationSec > 0 && spec.upgradeBlessingResistBonus > 0.0) {
                 temperatureImpl.grantHearthBlessingToAll(
