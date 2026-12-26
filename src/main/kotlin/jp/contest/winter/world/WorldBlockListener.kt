@@ -148,9 +148,11 @@ internal class WorldBlockListener(
     }
 
     private fun reward(player: Player, item: ItemId, count: Int) {
+        val location = player.location
         player.inventory.addItem(skills.createItem(item, count)).values.forEach {
             SessionDrops.drop(player.world, player.location, it, sessionId())
         }
+        player.playSound(location, Sound.ENTITY_ITEM_PICKUP, 0.75f, 1.05f + Random.nextFloat() * 0.30f)
     }
 
     @EventHandler(priority = HIGHEST, ignoreCancelled = true)

@@ -48,7 +48,6 @@ import org.bukkit.event.player.PlayerGameModeChangeEvent
 import org.bukkit.event.player.PlayerInteractEntityEvent
 import org.bukkit.event.player.PlayerInteractEvent
 import org.bukkit.event.player.PlayerItemConsumeEvent
-import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.event.player.PlayerMoveEvent
 import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.inventory.EquipmentSlot
@@ -358,23 +357,27 @@ class PlayerDownedService(
         contributeRevive(targetId, DownedBalance.INTERACT_REVIVE_AMOUNT, ReviveSource.ALLY_INTERACT, helper)
     }
 
+    internal var activeParticipantsProvider: (() -> List<Player>)? = null
+    internal var isSessionPaused: () -> Boolean = { false }
+
     private fun countCapableResponders(): Int {
-        val participants = sessionService.getParticipants()
-        val onlineList = if (participants.isEmpty()) {
-            Bukkit.getOnlinePlayers().toList()
-        } else {
-            Bukkit.getOnlinePlayers().filter { it.uniqueId in participants }
+        val online = activeParticipantsProvider?.invoke() ?: Bukkit.getOnlinePlayers()
+        return online.count { player ->
+            !player.isDead && player.gameMode != GameMode.SPECTATOR &&
+                !isDowned(player.uniqueId) && !temperatureService.isFrozen(player.uniqueId)
         }
-        return onlineList.count { p ->
-            !p.isDead &&
-                p.gameMode != GameMode.SPECTATOR &&
-                !isDowned(p.uniqueId) &&
-                !temperatureService.isFrozen(p.uniqueId)
+    }
+
+    internal fun reevaluateEmergencyTransport() {
+        val capable = countCapableResponders()
+        for ((id, state) in downedStates) {
+            DownedLogic.tickEmergencyCountdown(state, capable, 0L, settings.emergencyCountdownTicks)
+            updateOverheadTextIfDirty(id, state, capable)
         }
     }
 
     private fun tickLoop() {
-        if (downedStates.isEmpty()) return
+        if (isSessionPaused() || downedStates.isEmpty()) return
         val capableCount = countCapableResponders()
         val radiusSq = DownedBalance.REVIVE_SNEAK_RADIUS * DownedBalance.REVIVE_SNEAK_RADIUS
 
@@ -697,26 +700,15 @@ class PlayerDownedService(
     }
 
     @EventHandler
-    fun onQuit(event: PlayerQuitEvent) {
-        despawnVisuals(event.player.uniqueId)
-    }
+    fun onQuit(event: PlayerQuitEvent) = clearDepartingPlayer(event.player)
 
-    @EventHandler
-    fun onJoin(event: PlayerJoinEvent) {
-        val playerId = event.player.uniqueId
-        if (!isDowned(playerId)) return
-        val phase = sessionService.phase
-        if (phase != GamePhase.ACTIVE && phase != GamePhase.TRANSITIONING) {
-            revivePlayer(playerId, ReviveSource.ADMIN_FORCE, helper = null, contributorId = null)
-            return
-        }
-        Bukkit.getScheduler().runTaskLater(plugin, Runnable {
-            val player = Bukkit.getPlayer(playerId) ?: return@Runnable
-            val state = downedStates[playerId] ?: return@Runnable
-            if (downedEntities.containsKey(playerId)) return@Runnable
-            player.setPose(Pose.SWIMMING, true)
-            spawnVisuals(player, state)
-        }, 2L)
+    internal fun clearDepartingPlayer(player: Player) {
+        val id = player.uniqueId
+        reviveInvulnerableUntilTick.remove(id)
+        if (downedStates.remove(id) == null) return
+        despawnVisuals(id)
+        player.setPose(Pose.STANDING, false)
+        player.noDamageTicks = 0
     }
 
     private companion object {

@@ -55,7 +55,7 @@ class MochiLauncherHandler(
     private val temperatureService: TemperatureService,
     private val hudService: HudService,
     private val displayFacade: DefaultDisplayFacade,
-    private val shockwave: (Player) -> Unit
+    private val shockwave: (Player, MochiAmmoType) -> Unit
 ) : WeaponHandler {
 
     override val weaponItemId: ItemId = ItemId.MOCHI_LAUNCHER
@@ -285,24 +285,19 @@ class MochiLauncherHandler(
             player.sendActionBar(mm.deserialize("<yellow>どすこい餅衝撃波の再使用まで $seconds 秒</yellow>"))
             return true
         }
-        if (!skillService.consumeItem(player, ItemId.FRESH_MOCHI, 1)) {
-            player.sendActionBar(mm.deserialize("<red>どすこい餅衝撃波にはつきたて餅が1個必要です。</red>"))
+        val ammo = MochiShockwave.selectAmmo(preferredAmmoByPlayer[id] ?: MochiAmmoType.FRESH) {
+            skillService.countItem(player, it.itemId)
+        }
+        if (ammo == null || !skillService.consumeItem(player, ammo.itemId, 1)) {
+            player.sendActionBar(mm.deserialize("<red>どすこい餅衝撃波の弾切れです。</red>"))
             player.playSound(player.location, Sound.BLOCK_DISPENSER_FAIL, 0.7f, 1.2f)
             return true
         }
         lastShockwaveMillis[id] = now
-        shockwave(player)
-        val origin = player.eyeLocation
-        val direction = origin.direction
-        val side = direction.clone().crossProduct(Vector(0.0, 1.0, 0.0))
-        for (step in 1..5) {
-            for (ray in -2..2) {
-                val offset = direction.clone().multiply(step.toDouble()).add(side.clone().multiply(ray * step * 0.18))
-                player.world.spawnParticle(Particle.CLOUD, origin.clone().add(offset), 2, 0.12, 0.12, 0.12, 0.06)
-            }
-        }
-        player.world.playSound(player.location, Sound.ENTITY_GENERIC_EXPLODE, 0.8f, 0.65f)
+        shockwave(player, ammo)
         refreshShooterHud(player)
+        val effect = MochiShockwave.forAmmo(ammo)
+        player.sendActionBar(mm.deserialize("<gold>どすこい餅衝撃波</gold> <white>・${effect.label}</white>"))
         return true
     }
 

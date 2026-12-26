@@ -1355,13 +1355,14 @@ object WinterCommand {
         val session = services.session
         val sleep = session.getSleepStatus()
         val remainingText = session.remainingSeconds?.let { "${it}秒" } ?: "無制限"
+        val phaseText = if ((session as? SessionServiceImpl)?.isEmptyPaused == true) "EMPTY_PAUSED" else session.phase.name
         val weapons = services.weaponRegistry.getAll().joinToString(", ") { it.weaponItemId.displayName }
 
         sender.sendMessage(
             miniMessage.deserialize(
                 "<gold><bold>[極寒ニッポン防衛記 ステータス]</bold></gold>\n" +
                     "<gray>セッションID:</gray> <white>${session.sessionId}</white>\n" +
-                    "<gray>フェーズ:</gray> <aqua>${session.phase}</aqua> / <gray>ステージ:</gray> <yellow>${session.currentStage.displayName}</yellow> <gray>(残り: $remainingText)</gray>\n" +
+                    "<gray>フェーズ:</gray> <aqua>$phaseText</aqua> / <gray>ステージ:</gray> <yellow>${session.currentStage.displayName}</yellow> <gray>(残り: $remainingText)</gray>\n" +
                     "<gray>プリセット:</gray> <white>${session.selectedPreset.displayName}</white> / <gray>就寝:</gray> <white>${sleep.sleepingCount}/${sleep.requiredCount}</white>\n" +
                     "<gray>大囲炉裏HP:</gray> <green>${baseDefenseImpl.hearthHp.toInt()}</green> / ${baseDefenseImpl.hearthMaxHp.toInt()}\n" +
                     "<gray>破損ブロック:</gray> <white>${baseDefenseImpl.getBrokenBlocks().size} / ${baseDefenseImpl.registeredBlockCount()}</white> <gray>(資材: ${baseDefenseImpl.repairMaterialPool})</gray>\n" +

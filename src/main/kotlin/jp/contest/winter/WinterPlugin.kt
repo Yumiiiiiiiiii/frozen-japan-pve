@@ -218,9 +218,7 @@ class WinterPlugin : JavaPlugin() {
         baseDefenseService.modelConfig = modelConfig
         baseDefenseService.hearthRegionProvider = { mapConfigManager.hearthRegion }
         baseDefenseService.presetProvider = { sessionRef.selectedPreset }
-        baseDefenseService.participantCountProvider = {
-            sessionRef.getParticipants().size.takeIf { it > 0 } ?: Bukkit.getOnlinePlayers().size.coerceAtLeast(1)
-        }
+        baseDefenseService.participantCountProvider = { sessionRef.activePlayerCount() }
         baseDefenseRef = baseDefenseService
         hearthTemplateManager = HearthTemplateManager(this, baseDefenseService.rollback)
         hearthVisualService = HearthVisualService(
@@ -340,6 +338,26 @@ class WinterPlugin : JavaPlugin() {
             displayFacade = displayFacade
         )
         sessionRef = sessionImpl
+        mapStageService.transitionPlayers = sessionImpl::onlineParticipants
+        combatService.activePlayerCountProvider = sessionImpl::activePlayerCount
+        temperatureService.activeParticipantsProvider = sessionImpl::activeParticipants
+        playerDownedService.activeParticipantsProvider = sessionImpl::activeParticipants
+        temperatureService.isSessionPaused = { sessionImpl.isEmptyPaused }
+        playerDownedService.isSessionPaused = { sessionImpl.isEmptyPaused }
+        baseDefenseService.isSessionPaused = { sessionImpl.isEmptyPaused }
+        sessionImpl.onEmptyPauseChanged = { paused ->
+            combatService.setSessionPaused(paused)
+            if (paused) baseDefenseService.stopAutoRepairTask()
+            else if (sessionImpl.phase == jp.contest.winter.api.GamePhase.ACTIVE ||
+                sessionImpl.phase == jp.contest.winter.api.GamePhase.TRANSITIONING
+            ) baseDefenseService.startAutoRepairTask()
+            mapStageService.setBlackoutPaused(paused)
+        }
+        sessionImpl.onParticipantDepartureRecheck = {
+            temperatureService.reevaluateFrozenRescues()
+            playerDownedService.reevaluateEmergencyTransport()
+            hudService.tickUpdate()
+        }
         sessionImpl.downedIdsProvider = playerDownedService::getDownedPlayerIds
         baseDefenseService.stats = sessionImpl.stats
         temperatureService.stats = sessionImpl.stats
@@ -474,6 +492,20 @@ class WinterPlugin : JavaPlugin() {
             hudService = hudService,
             displayFacade = displayFacade
         )
+        sessionImpl.onParticipantCleanup = { player ->
+            val id = player.uniqueId
+            snowVehicleService.releaseOccupant(id)
+            playerDownedService.clearDepartingPlayer(player)
+            temperatureService.clearDepartingPlayer(player)
+            mochiLauncherHandler.resetState(id)
+            beanMachineGunHandler.resetState(id)
+        }
+        sessionImpl.onStarterKit = { player ->
+            lobbyItemController.removeFrom(player)
+            skillService.removeSessionItems(player)
+            skillService.grantStarterKit(player)
+        }
+        sessionImpl.onExpiredParticipant = { player -> skillService.removeSessionItems(player) }
         displayFacade.addTwoTickHook(beanMachineGunHandler::tickTwoTick)
         val launcherConfig = loadLauncherConfig()
         WeaponDebug.enabled = launcherConfig.getBoolean("debug-log", false)
@@ -598,11 +630,6 @@ class WinterPlugin : JavaPlugin() {
             dialogStationController.spawnAll(startWorld, sid)
             snowVehicleService.spawnGarageStation(startWorld, sid)
             hearthVisualService.rebuildInWorld(startWorld, sid, applyTemplate = true)
-            // セッション参加プレイヤーへ初期装備（雪国の石鉈＋バニラ石ツール3種）を重複なく付与
-            sessionImpl.getParticipants().mapNotNull { Bukkit.getPlayer(it) }.forEach { player ->
-                skillService.removeSessionItems(player)
-                skillService.grantStarterKit(player)
-            }
         }
         val sessionDrops = SessionDrops(
             stageWorlds = { jp.contest.winter.api.SeasonStage.entries.mapNotNull { mapStageService.getWorld(it) }.distinct() },
@@ -665,9 +692,9 @@ class WinterPlugin : JavaPlugin() {
             spawnAllBaseStations(lobbyWorld, sid)
         }
 
-        baseDefenseImpl.onBarricadeBroken = { brokenCount ->
+        baseDefenseImpl.onStructureBroken = { category, brokenCount ->
             hudImpl.pushToast(
-                mm.deserialize("<yellow>柵が破壊された！（破損箇所: ${brokenCount}）</yellow>"),
+                mm.deserialize("<yellow>${category.label}が破壊された！（破損 $brokenCount 箇所）</yellow>"),
                 jp.contest.winter.api.ToastPriority.EVENT,
                 60L
             )

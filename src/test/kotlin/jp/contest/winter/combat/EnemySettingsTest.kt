@@ -16,7 +16,8 @@ class EnemySettingsTest {
         val resource = checkNotNull(javaClass.getResourceAsStream("/enemies.yml"))
         val yaml = resource.reader(Charsets.UTF_8).use(YamlConfiguration::loadConfiguration)
         val settings = EnemySettings.parse(yaml)
-        assertEquals(EnemyProfile.entries.map { it.key }.toSet(), yaml.getKeys(false))
+        assertEquals(EnemyProfile.entries.map { it.key }.toSet() + "spawning-scaling", yaml.getKeys(false))
+        assertEquals(PlayerCountScaler(), settings.spawning)
         for (profile in EnemyProfile.entries) {
             assertEquals(profile.defaults, settings[profile])
             assertEquals(profile.defaults.maxHp, settings[profile].maxHp * settings[profile].hpMultiplier(0))

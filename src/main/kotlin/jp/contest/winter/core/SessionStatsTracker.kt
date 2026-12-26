@@ -136,6 +136,8 @@ internal class SessionStatsTracker(private val nanoTime: () -> Long = System::na
         var repairs = 0
         var materials = 0
         var gate: String? = null
+        var pausedAt: Long? = null
+        var pausedNanos = 0L
 
         fun credit(id: UUID?, update: (PlayerContribution) -> PlayerContribution) {
             if (id == null) return
@@ -152,6 +154,22 @@ internal class SessionStatsTracker(private val nanoTime: () -> Long = System::na
         match = Match(id, preset, entry, nanoTime(), participants)
     }
 
+    fun registerParticipant(id: UUID, name: String) {
+        match?.players?.putIfAbsent(id, PlayerContribution(id, name))
+    }
+
+    fun pause() {
+        val current = match ?: return
+        if (current.pausedAt == null) current.pausedAt = nanoTime()
+    }
+
+    fun resume() {
+        val current = match ?: return
+        val started = current.pausedAt ?: return
+        current.pausedNanos += nanoTime() - started
+        current.pausedAt = null
+    }
+
     fun stop() { match = null }
 
     fun finish(outcome: GamePhase, hp: Double, maxHp: Double): SessionResultSnapshot? {
@@ -159,7 +177,7 @@ internal class SessionStatsTracker(private val nanoTime: () -> Long = System::na
         val current = match ?: return null
         val snapshot = with(current) {
             SessionResultSnapshot(
-                id, outcome, ((nanoTime() - startedAt) / 1_000_000_000L).coerceAtLeast(0),
+                id, outcome, (((pausedAt ?: nanoTime()) - startedAt - pausedNanos) / 1_000_000_000L).coerceAtLeast(0),
                 preset, entry, hp, maxHp, kills[EnemyType.BANDIT] ?: 0, kills[EnemyType.ONI_MINION] ?: 0,
                 kills[EnemyType.SNOW_ONI] ?: 0, criticals, cancels, nabe, mochi, rescues,
                 repairs, materials, gate, players.values, kills[EnemyType.WINTER_BEAR] ?: 0

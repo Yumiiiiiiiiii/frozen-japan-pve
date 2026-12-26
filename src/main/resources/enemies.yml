@@ -1,6 +1,15 @@
 # 最大HP = max-hp × (1 + 追加参加者数 × player-count-hp-step)
-# 参加者数の上下限は config/presets.yml、実効最大HPの上限はサーバー属性設定に従います。
+# 参加者数はオンラインかつ非観戦の試合参加者を数え、最低1人として計算します。
 # scale はモデル表示倍率。fallback-scale は省略時、標準のバニラ倍率に scale の変更比を適用します。
+spawning-scaling:
+  wave-size-per-extra-player: 1.5
+  spawn-interval-reduction-per-player: 0.10
+  min-spawn-interval-multiplier: 0.55
+  max-concurrent-base: 10
+  max-concurrent-per-extra-player: 2
+  max-concurrent-hard-cap: 22
+  snow-oni-minion-extra-per-two-players: 1
+
 winter_bandit:
   max-hp: 28
   player-count-hp-step: 0.25

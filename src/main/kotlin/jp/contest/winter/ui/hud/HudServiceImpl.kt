@@ -35,7 +35,6 @@ import org.bukkit.Sound
 import org.bukkit.entity.Player
 import org.bukkit.event.EventHandler
 import org.bukkit.event.Listener
-import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.plugin.java.JavaPlugin
 import org.bukkit.scheduler.BukkitTask
@@ -183,6 +182,7 @@ class HudServiceImpl(
         state.bossBar?.let(player::hideBossBar)
         player.hideBossBar(state.toastBar)
         player.scoreboard = state.previousBoard ?: Bukkit.getScoreboardManager().mainScoreboard
+        player.sendActionBar(Component.empty())
     }
 
     override fun tickUpdate() {
@@ -585,13 +585,6 @@ class HudServiceImpl(
         val minutes = safe / 60
         val seconds = safe % 60
         return "%02d:%02d".format(minutes, seconds)
-    }
-
-    @EventHandler
-    fun onJoin(event: PlayerJoinEvent) {
-        if (sessionProvider().phase != GamePhase.LOBBY) {
-            attachPlayer(event.player)
-        }
     }
 
     @EventHandler

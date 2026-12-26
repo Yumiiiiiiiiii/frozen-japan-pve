@@ -71,12 +71,14 @@ class LobbyItemController(
     }
 
     fun removeFromAllOnline() {
-        for (player in Bukkit.getOnlinePlayers()) {
-            val inv = player.inventory
-            for (slot in 0 until inv.size) {
-                if (isLobbyMenuItem(inv.getItem(slot))) {
-                    inv.setItem(slot, null)
-                }
+        Bukkit.getOnlinePlayers().forEach(::removeFrom)
+    }
+
+    internal fun removeFrom(player: Player) {
+        val inv = player.inventory
+        for (slot in 0 until inv.size) {
+            if (isLobbyMenuItem(inv.getItem(slot))) {
+                inv.setItem(slot, null)
             }
         }
     }

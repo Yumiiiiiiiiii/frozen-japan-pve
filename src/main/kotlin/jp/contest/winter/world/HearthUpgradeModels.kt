@@ -389,6 +389,14 @@ class HearthUpgradeTracker(val maxLevel: Int = 4) {
         return (req - getDelivered(category)).coerceAtLeast(0)
     }
 
+    internal fun completeIfSatisfied(requiredCosts: Map<HearthCostCategory, Int>): Int? {
+        if (currentLevel >= maxLevel || requiredCosts.isEmpty() ||
+            requiredCosts.any { (category, required) -> getDelivered(category) < required }) return null
+        currentLevel++
+        deliveredMap.clear()
+        return currentLevel
+    }
+
     fun tryDeliver(
         category: HearthCostCategory,
         availableAmount: Int,
@@ -408,14 +416,10 @@ class HearthUpgradeTracker(val maxLevel: Int = 4) {
         val updatedDone = currentDone + consumed
         deliveredMap[category] = updatedDone
 
-        val allSatisfied = requiredCosts.entries.all { (cat, targetReq) ->
-            getDelivered(cat) >= targetReq
-        }
-        return if (allSatisfied) {
-            currentLevel = (currentLevel + 1).coerceAtMost(maxLevel)
-            deliveredMap.clear()
+        val leveledUp = completeIfSatisfied(requiredCosts)
+        return if (leveledUp != null) {
             DeliveryOutcome.LeveledUp(
-                newLevel = currentLevel,
+                newLevel = leveledUp,
                 category = category,
                 consumed = consumed,
                 remainedInHand = remained

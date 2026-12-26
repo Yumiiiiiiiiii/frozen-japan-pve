@@ -6,6 +6,7 @@ import jp.contest.winter.api.FadeStyle
 import jp.contest.winter.api.GameConfig
 import jp.contest.winter.api.GamePhase
 import jp.contest.winter.api.HudService
+import jp.contest.winter.api.HudToast
 import jp.contest.winter.api.PresetEntry
 import jp.contest.winter.api.SeasonStage
 import jp.contest.winter.api.SessionService
@@ -16,14 +17,19 @@ import jp.contest.winter.api.ToastPriority
 import jp.contest.winter.world.BaseDefenseServiceImpl
 import jp.contest.winter.world.MapStageServiceImpl
 import net.kyori.adventure.text.minimessage.MiniMessage
+import net.kyori.adventure.text.Component
 import net.kyori.adventure.title.Title
 import org.bukkit.Bukkit
+import org.bukkit.GameMode
 import org.bukkit.Location
+import org.bukkit.Material
+import org.bukkit.NamespacedKey
 import org.bukkit.Particle
 import org.bukkit.Sound
 import org.bukkit.World
 import org.bukkit.attribute.Attribute
 import org.bukkit.entity.Player
+import org.bukkit.entity.Monster
 import org.bukkit.event.EventHandler
 import org.bukkit.event.EventPriority
 import org.bukkit.event.Listener
@@ -31,6 +37,9 @@ import org.bukkit.event.player.PlayerChangedWorldEvent
 import org.bukkit.event.player.PlayerJoinEvent
 import org.bukkit.event.player.PlayerQuitEvent
 import org.bukkit.plugin.java.JavaPlugin
+import org.bukkit.persistence.PersistentDataType
+import org.bukkit.potion.PotionEffect
+import org.bukkit.potion.PotionEffectType
 import org.bukkit.scheduler.BukkitTask
 import java.util.UUID
 import java.time.Duration
@@ -55,6 +64,11 @@ class SessionServiceImpl(
 
     var sleepController: SleepController? = null
     var downedIdsProvider: () -> Set<UUID> = { emptySet() }
+    internal var onParticipantCleanup: (Player) -> Unit = {}
+    internal var onParticipantDepartureRecheck: () -> Unit = {}
+    internal var onStarterKit: (Player) -> Unit = {}
+    internal var onExpiredParticipant: (Player) -> Unit = {}
+    internal var onEmptyPauseChanged: (Boolean) -> Unit = {}
     internal var recoverBeforeStart: (() -> Boolean)? = null
     internal var setupInProgress: (() -> Boolean)? = null
     internal var deferReplayUntilRecovered: ((() -> Unit) -> Boolean)? = null
@@ -109,8 +123,24 @@ class SessionServiceImpl(
     override var remainingSeconds: Int? = null
         private set
 
-    private val participants: MutableSet<UUID> = linkedSetOf()
+    private val participantTracker = SessionParticipantTracker()
+    private val participantSessionKey = NamespacedKey(plugin, "participant_session")
+    private val participantIds get() = participantTracker.ids
+    internal val isEmptyPaused get() = participantTracker.presence == SessionParticipantTracker.Presence.EMPTY_PAUSED
+    private val waitingForResume = linkedSetOf<UUID>()
+    private val unsafeReturnBlocks = setOf(
+        Material.FIRE, Material.SOUL_FIRE, Material.POWDER_SNOW, Material.LAVA, Material.MAGMA_BLOCK,
+        Material.CAMPFIRE, Material.SOUL_CAMPFIRE, Material.CACTUS, Material.SWEET_BERRY_BUSH, Material.WITHER_ROSE
+    )
     private val sleepingPlayers: MutableSet<UUID> = linkedSetOf()
+
+    internal fun onlineParticipants(): List<Player> = Bukkit.getOnlinePlayers().filter {
+        participantTracker.isOnline(it.uniqueId)
+    }
+
+    internal fun activeParticipants(): List<Player> = onlineParticipants().filter { it.gameMode != GameMode.SPECTATOR }
+
+    internal fun activePlayerCount(): Int = activeParticipants().size.coerceAtLeast(1)
 
     override fun onEnable() {
         runtimeSettings = CoreRuntimeSettings.load(plugin)
@@ -190,19 +220,21 @@ class SessionServiceImpl(
         halfSecondCounter = 0
         sleepNoticeSent = false
         sleepingPlayers.clear()
-        participants.clear()
+        participantTracker.clear()
+        waitingForResume.clear()
 
         val onlinePlayers = Bukkit.getOnlinePlayers().toList()
         stats.start(sessionId, selectedPreset, activePresetEntry, onlinePlayers.associate { it.uniqueId to it.name })
         onlinePlayers.forEach { player ->
-            participants.add(player.uniqueId)
+            participantTracker.arrive(player.uniqueId, currentStage)
+            markParticipant(player)
             temperatureService.resetPlayerState(player.uniqueId)
             hudService.attachPlayer(player)
         }
 
         val scaledMaxHp = config.presets.playerScaling.scaleHearthHp(
             activePresetEntry.hearthMaxHp,
-            participants.size.coerceAtLeast(1)
+            activePlayerCount()
         )
         baseDefenseService.resetForNewSession(scaledMaxHp)
         baseDefenseService.bindSessionContext(sessionId) { mapStageService.getWorld(currentStage) }
@@ -218,7 +250,8 @@ class SessionServiceImpl(
             plugin.logger.info("[SessionService] 破壊可能ブロック登録数: $scannedCount")
 
             onlinePlayers.forEachIndexed { index, player ->
-                val spawn = config.mapAnchors.playerSpawns[index % config.mapAnchors.playerSpawns.size]
+                val spawns = config.mapAnchors.playerSpawns
+                val spawn = if (spawns.isEmpty()) baseDefenseService.hearthRegion.safeRespawnPoint() else spawns[index % spawns.size]
                 if (player.world != startWorld) {
                     player.teleport(spawn.toLocation(startWorld))
                 }
@@ -227,7 +260,8 @@ class SessionServiceImpl(
         }
 
         baseDefenseService.startAutoRepairTask()
-        combatService.startStageSpawning(SeasonStage.SHIWASU, participants.size.coerceAtLeast(1))
+        onlinePlayers.forEach(::grantStarterKit)
+        combatService.startStageSpawning(SeasonStage.SHIWASU, activePlayerCount())
         startTickScheduler()
 
         broadcast("<gold><bold>[極寒ニッポン防衛記]</bold></gold> <yellow>${currentStage.displayName}</yellow> が開始されました！（プリセット: ${selectedPreset.displayName}）")
@@ -249,7 +283,7 @@ class SessionServiceImpl(
         sleepController?.despawnFutonInteractions()
         // 氷漬け・体温・バフ状態を全員分リセット（ロビーでの透明拘束を防止）
         val resetTargets = linkedSetOf<UUID>()
-        resetTargets.addAll(participants)
+        resetTargets.addAll(participantIds)
         Bukkit.getOnlinePlayers().forEach { resetTargets.add(it.uniqueId) }
         resetTargets.forEach { temperatureService.resetPlayerState(it) }
         baseDefenseService.reset()
@@ -264,8 +298,10 @@ class SessionServiceImpl(
         mapStageService.clearAllWorldsWeather()
         mapStageService.releaseAllForceLoadedChunks()
 
-        val returningParticipants = participants.toSet()
-        participants.clear()
+        val returningParticipants = participantIds
+        if (respawnLobbyStations) onlineParticipants().forEach { it.persistentDataContainer.remove(participantSessionKey) }
+        participantTracker.clear()
+        waitingForResume.clear()
         sleepingPlayers.clear()
         remainingSeconds = null
         sleepNoticeSent = false
@@ -273,6 +309,7 @@ class SessionServiceImpl(
         mapStageService.activeStage = SeasonStage.SHIWASU
         phase = GamePhase.LOBBY
         sessionId = newSessionId()
+        onEmptyPauseChanged(false)
         if (!respawnLobbyStations) return
         resetAllPlayersVitals()
         mapStageService.getWorld(SeasonStage.SHIWASU)?.let { lobbyWorld ->
@@ -304,6 +341,10 @@ class SessionServiceImpl(
         // 暗転フェード待機中の遷移を破棄（敗北後に次ワールドで試合が復活するのを防止）
         mapStageService.cancelPendingTransition()
         phase = resultPhase
+        if (participantTracker.cancelGrace()) {
+            onEmptyPauseChanged(false)
+            waitingForResume.clear()
+        }
         restoreMiningModes()
         remainingSeconds = null
         sleepNoticeSent = false
@@ -389,7 +430,7 @@ class SessionServiceImpl(
         stopSession()
     }
 
-    override fun getParticipants(): Set<UUID> = participants.toSet()
+    override fun getParticipants(): Set<UUID> = participantIds
 
     override fun setSleeping(playerId: UUID, sleeping: Boolean) {
         if (sleeping) {
@@ -404,13 +445,13 @@ class SessionServiceImpl(
     override fun getSleepStatus(): SleepStatus {
         // アクティブステージのワールドにいない参加者（旧ワールド取り残し等）は分母から除外する
         val activeWorldName = mapStageService.getWorld(currentStage)?.name
-        val onlineIds = Bukkit.getOnlinePlayers()
+        val onlineIds = activeParticipants()
             .filter { activeWorldName == null || it.world.name == activeWorldName }
             .map { it.uniqueId }
             .toSet()
-        val frozenIds = participants.filter { temperatureService.isFrozen(it) }.toSet() + downedIdsProvider()
+        val frozenIds = participantIds.filter { temperatureService.isFrozen(it) }.toSet() + downedIdsProvider()
         return StageProgressionLogic.computeSleepStatus(
-            participants = participants,
+            participants = participantIds,
             onlineIds = onlineIds,
             frozenIds = frozenIds,
             sleepingIds = sleepingPlayers,
@@ -435,13 +476,12 @@ class SessionServiceImpl(
         fadeStyle: FadeStyle = if (targetStage == SeasonStage.RISSHUN) FadeStyle.WHITEOUT else FadeStyle.BLACKOUT,
         isTimeoutForced: Boolean = false
     ) {
-        if (mapStageService.isTransitioning) return
+        if (mapStageService.isTransitioning || isEmptyPaused) return
         phase = GamePhase.TRANSITIONING
 
         if (isTimeoutForced && runtimeSettings.unsleptTimeoutPolicy == UnsleptTimeoutPolicy.RETURN_TO_BASE) {
-            val onlineParticipantIds = Bukkit.getOnlinePlayers()
+            val onlineParticipantIds = activeParticipants()
                 .map { it.uniqueId }
-                .filter { it in participants }
                 .toSet()
             val unsleptIds = StageProgressionLogic.findUnsleptParticipants(onlineParticipantIds, sleepingPlayers)
             if (unsleptIds.isNotEmpty()) {
@@ -474,7 +514,7 @@ class SessionServiceImpl(
                     plugin.logger.info("[SessionService] 遷移完了時に phase=$phase のため試合再開をスキップしました。")
                 } else if (targetStage == SeasonStage.RISSHUN && currentStage != targetStage) {
                     phase = GamePhase.ACTIVE
-                    combatService.startStageSpawning(currentStage, participants.size.coerceAtLeast(1))
+                    combatService.startStageSpawning(currentStage, activePlayerCount())
                 } else if (targetStage == SeasonStage.RISSHUN) {
                     combatService.stopSpawning()
                     combatService.despawnAllEnemies(sessionId)
@@ -484,7 +524,7 @@ class SessionServiceImpl(
                     broadcast("<gold><bold>[クリア]</bold></gold> 暖かい朝が訪れました。<yellow>立春</yellow> です！")
                 } else {
                     phase = GamePhase.ACTIVE
-                    combatService.startStageSpawning(targetStage, participants.size.coerceAtLeast(1))
+                    combatService.startStageSpawning(targetStage, activePlayerCount())
                     sleepController?.updateFutonDisplaysIfDirty()
                     when (targetStage) {
                         SeasonStage.SHOGATSU -> hudService.pushToast(
@@ -534,32 +574,190 @@ class SessionServiceImpl(
         playGlobalSound(Sound.BLOCK_ANVIL_USE, 0.9f, 0.6f)
     }
 
-    /**
-     * 試合中に切断した参加者を現在の節へ合流させ、結果の表示時刻を過ぎていれば表示する。
-     * （HUD 再表示は HudServiceImpl、氷漬け見た目の再生成は TemperatureServiceImpl の join ハンドラが担当）
-     */
     @EventHandler(priority = EventPriority.LOW)
-    fun onParticipantRejoin(event: PlayerJoinEvent) {
+    fun onParticipantJoin(event: PlayerJoinEvent) {
+        expireEmptyGrace()
         val player = event.player
-        val isActiveParticipant = player.uniqueId in participants &&
-            (phase == GamePhase.ACTIVE || phase == GamePhase.TRANSITIONING)
-        if (!isActiveParticipant) {
+        val id = player.uniqueId
+        val marker = player.persistentDataContainer.get(participantSessionKey, PersistentDataType.STRING)
+        val playing = phase == GamePhase.ACTIVE || phase == GamePhase.TRANSITIONING
+        val previousMatch = marker != null && (marker != sessionId || !playing)
+        if (previousMatch) {
+            onExpiredParticipant(player)
+            player.persistentDataContainer.remove(participantSessionKey)
+        }
+
+        when {
+            isEmptyPaused && !participantTracker.isRegistered(id) -> {
+                waitingForResume.add(id)
+                player.sendMessage(Component.text("参加者の復帰を待っています。"))
+            }
+            playing -> joinBattle(player)
+            phase == GamePhase.CLEAR -> joinSpring(player)
+            else -> {
+                if (phase == GamePhase.FAILED && participantTracker.isRegistered(id)) participantTracker.arrive(id, currentStage)
+                resetPlayerVitals(player)
+                if (previousMatch && (phase == GamePhase.LOBBY || phase == GamePhase.FAILED)) {
+                    val lobby = mapStageService.getWorld(SeasonStage.SHIWASU)
+                    joinAt(player, lobby?.let { config.mapAnchors.lobbySpawn.toLocation(it) }, sessionId) {
+                        if (resultReady && participantTracker.isRegistered(id)) stats.latest?.let { showResultOnce(player, it) }
+                    }
+                } else if (resultReady && participantTracker.isRegistered(id)) {
+                    stats.latest?.let { showResultOnce(player, it) }
+                }
+            }
+        }
+    }
+
+    private fun joinSpring(player: Player) {
+        participantTracker.arrive(player.uniqueId, currentStage)
+        resetPlayerVitals(player)
+        joinAt(player, safeStageBase(), sessionId) {
+            hudService.attachPlayer(player)
+            if (resultReady) stats.latest?.let { showResultOnce(player, it) }
+        }
+    }
+
+    private fun joinBattle(player: Player) {
+        val id = player.uniqueId
+        val arrival = participantTracker.arrive(id, currentStage) ?: return
+        markParticipant(player)
+        stats.registerParticipant(id, player.name)
+        if (!arrival.reconnecting) {
+            temperatureService.resetPlayerState(id)
             resetPlayerVitals(player)
         }
-        if (player.uniqueId !in participants) return
-        if (phase == GamePhase.ACTIVE || phase == GamePhase.TRANSITIONING || phase == GamePhase.CLEAR) {
-            rejoinStage(player)
+        if (arrival.recoveryPenalty && !player.isDead) {
+            val maxHealth = player.getAttribute(Attribute.MAX_HEALTH)?.value ?: 20.0
+            player.health = maxHealth * 0.5
+            player.addPotionEffect(PotionEffect(PotionEffectType.SLOWNESS, 100, 0))
+            player.addPotionEffect(PotionEffect(PotionEffectType.WEAKNESS, 100, 0))
         }
-        syncMiningMode(player)
-        if (resultReady) {
-            val result = stats.latest
-            if (result != null) showResultOnce(player, result)
+        val base = safeStageBase()
+        val needsBase = !arrival.reconnecting || arrival.recoveryPenalty ||
+            arrival.previousStage != currentStage || !isSafeReturn(player, base?.world)
+        val joiningSession = sessionId
+        joinAt(player, base.takeIf { needsBase }, joiningSession) {
+            if (phase == GamePhase.ACTIVE || phase == GamePhase.TRANSITIONING) {
+                syncMiningMode(player)
+                grantStarterKit(player)
+                hudService.attachPlayer(player)
+                val message = if (arrival.reconnecting) " が戦線に復帰した！" else " が拠点に合流した！"
+                participantToast(player.name + message)
+            } else if (phase == GamePhase.CLEAR) {
+                hudService.attachPlayer(player)
+            }
+        }
+        if (arrival.resumed) {
+            stats.resume()
+            onEmptyPauseChanged(false)
+            val waiting = waitingForResume.mapNotNull { Bukkit.getPlayer(it) }
+            waitingForResume.clear()
+            when (phase) {
+                GamePhase.ACTIVE, GamePhase.TRANSITIONING -> waiting.forEach(::joinBattle)
+                GamePhase.CLEAR -> waiting.forEach(::joinSpring)
+                else -> Unit
+            }
+        }
+    }
+
+    private fun grantStarterKit(player: Player) {
+        participantTracker.grantStarterKit(player.uniqueId) { onStarterKit(player) }
+    }
+
+    private fun markParticipant(player: Player) {
+        player.persistentDataContainer.set(participantSessionKey, PersistentDataType.STRING, sessionId)
+    }
+
+    @EventHandler(priority = EventPriority.LOWEST)
+    fun onParticipantQuit(event: PlayerQuitEvent) {
+        val player = event.player
+        val id = player.uniqueId
+        waitingForResume.remove(id)
+        if (participantTracker.leave(id, currentStage, id in downedIdsProvider(), temperatureService.isFrozen(id))) {
+            sleepController?.wakePlayer(id, notify = false)
+            sleepingPlayers.remove(id)
+            onParticipantCleanup(player)
+            hudService.detachPlayer(player)
+            if (phase == GamePhase.ACTIVE || phase == GamePhase.TRANSITIONING) {
+                participantToast("${player.name} が一時離脱した")
+                checkDeparture()
+            }
+        }
+        applyMiningMode(player, false)
+    }
+
+    private fun checkDeparture() {
+        participantTracker.afterDeparture(
+            onEmpty = {
+                stats.pause()
+                onEmptyPauseChanged(true)
+            },
+            onRemaining = {
+                baseDefenseService.reconcileUpgradeCosts()
+                onParticipantDepartureRecheck()
+                advanceIfEveryoneSleeping()
+            }
+        )
+    }
+
+    private fun participantToast(message: String) {
+        hudService.pushToast(HudToast(Component.text(message), ToastPriority.INFO, 60L), onlineParticipants())
+    }
+
+    private fun safeStageBase(): Location? = mapStageService.getWorld(currentStage)?.let {
+        baseDefenseService.hearthRegion.safeRespawnPoint().toLocation(it)
+    }
+
+    private fun isSafeReturn(player: Player, activeWorld: World?): Boolean {
+        val world = player.world
+        val position = player.location
+        if (world != activeWorld || position.blockY <= world.minHeight || position.blockY >= world.maxHeight - 1 ||
+            !world.isChunkLoaded(position.blockX shr 4, position.blockZ shr 4) ||
+            !world.worldBorder.isInside(position) || player.fireTicks > 0 || player.isDead) return false
+
+        val feet = position.block
+        val head = feet.getRelative(0, 1, 0)
+        val floor = feet.getRelative(0, -1, 0)
+        if (!feet.isPassable || !head.isPassable || feet.isLiquid || head.isLiquid || !floor.type.isSolid) return false
+        if (feet.type in unsafeReturnBlocks || head.type in unsafeReturnBlocks || floor.type in unsafeReturnBlocks) return false
+        return world.getNearbyEntities(position, 8.0, 4.0, 8.0).none { it is Monster && !it.isDead }
+    }
+
+    private fun joinAt(player: Player, destination: Location?, expectedSession: String, complete: () -> Unit) {
+        val targetWorld = destination?.world
+        if (destination == null || targetWorld == null) {
+            complete()
+            return
+        }
+        val chunkX = destination.blockX shr 4
+        val chunkZ = destination.blockZ shr 4
+        val expectedStage = currentStage
+        fun arrive() {
+            if (sessionId != expectedSession || Bukkit.getPlayer(player.uniqueId) !== player) return
+            if (currentStage != expectedStage) {
+                joinAt(player, safeStageBase(), expectedSession, complete)
+                return
+            }
+            if (!player.teleport(destination)) {
+                plugin.logger.warning("参加者 ${player.name} を合流地点へ移動できませんでした。")
+            }
+            complete()
+        }
+        if (targetWorld.isChunkLoaded(chunkX, chunkZ)) {
+            arrive()
+        } else {
+            val mainThread = Bukkit.getScheduler().getMainThreadExecutor(plugin)
+            targetWorld.getChunkAtAsync(chunkX, chunkZ).whenCompleteAsync({ _, error ->
+                if (error == null) arrive()
+                else plugin.logger.log(java.util.logging.Level.WARNING, "合流地点のチャンクを読み込めませんでした。", error)
+            }, mainThread)
         }
     }
 
     private fun syncMiningMode(player: Player) {
         val playing = (phase == GamePhase.ACTIVE || phase == GamePhase.TRANSITIONING) &&
-            player.uniqueId in participants && baseDefenseService.rollback.tracks(player.world.uid)
+            participantTracker.isOnline(player.uniqueId) && baseDefenseService.rollback.tracks(player.world.uid)
         applyMiningMode(player, playing)
     }
 
@@ -578,34 +776,6 @@ class SessionServiceImpl(
     @EventHandler
     fun onMiningWorldChange(event: PlayerChangedWorldEvent) = syncMiningMode(event.player)
 
-    @EventHandler
-    fun onMiningQuit(event: PlayerQuitEvent) = applyMiningMode(event.player, false)
-
-    private fun rejoinStage(player: Player) {
-        sleepingPlayers.remove(player.uniqueId)
-        val activeWorld = mapStageService.getWorld(currentStage) ?: return
-        if (player.world == activeWorld) return
-
-        val stageWorldNames = SeasonStage.entries
-            .mapNotNull { mapStageService.getDedicatedWorld(it)?.name }
-            .toSet()
-        val loc = player.location
-        val destination = if (player.world.name in stageWorldNames) {
-            Location(activeWorld, loc.x, loc.y, loc.z, loc.yaw, loc.pitch)
-        } else {
-            val spawns = config.mapAnchors.playerSpawns
-            if (spawns.isEmpty()) {
-                config.mapAnchors.hearth.toLocation(activeWorld).add(0.0, 0.0, 1.8)
-            } else {
-                spawns[Math.floorMod(player.uniqueId.hashCode(), spawns.size)].toLocation(activeWorld)
-            }
-        }
-        player.teleport(destination)
-        player.sendMessage(
-            mm.deserialize("<aqua>[再接続]</aqua> 現在の節 <yellow>${currentStage.displayName}</yellow> のワールドへ合流しました。")
-        )
-    }
-
     private fun startTickScheduler() {
         stopTickScheduler()
         tickTask = Bukkit.getScheduler().runTaskTimer(
@@ -621,21 +791,23 @@ class SessionServiceImpl(
         tickTask = null
     }
 
-    private fun tickLoop() {
-        onWorldTick?.invoke(10L)
-        // HUD は HudServiceImpl の 5tick 単一スケジューラで描画されるため、ここでは呼ばない
-        if (phase != GamePhase.ACTIVE) return
+    private fun expireEmptyGrace(): Boolean =
+        participantTracker.expireGrace(runtimeSettings.emptyGraceSeconds) { stopSession() }
 
-        // 全員就寝チェック（10tick ごと）
-        if (currentStage.hasTimeLimit) {
-            val status = getSleepStatus()
-            if (StageProgressionLogic.isAllEligibleSleeping(currentStage, status)) {
-                broadcast("<aqua>[就寝完了]</aqua> 行動可能な全員が就寝したため、次の節へ移行します。")
-                val next = currentStage.nextStage() ?: return
-                transitionToStage(next, FadeStyle.BLACKOUT, isTimeoutForced = false)
-                return
-            }
-        }
+    private fun advanceIfEveryoneSleeping(): Boolean {
+        if (phase != GamePhase.ACTIVE || isEmptyPaused) return false
+        if (!currentStage.hasTimeLimit) return false
+        if (!StageProgressionLogic.isAllEligibleSleeping(currentStage, getSleepStatus())) return false
+        val next = currentStage.nextStage() ?: return false
+        broadcast("<aqua>[就寝完了]</aqua> 行動可能な全員が就寝したため、次の節へ移行します。")
+        transitionToStage(next, FadeStyle.BLACKOUT, isTimeoutForced = false)
+        return true
+    }
+
+    private fun tickLoop() {
+        if (expireEmptyGrace() || isEmptyPaused) return
+        onWorldTick?.invoke(10L)
+        if (phase != GamePhase.ACTIVE || advanceIfEveryoneSleeping()) return
 
         // 秒単位カウント（10tick * 2 = 20tick = 1秒）
         halfSecondCounter++

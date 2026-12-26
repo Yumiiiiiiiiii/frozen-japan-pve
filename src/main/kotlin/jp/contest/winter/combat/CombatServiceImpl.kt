@@ -1,5 +1,7 @@
 package jp.contest.winter.combat
 
+import io.papermc.paper.event.entity.EntityKnockbackEvent
+
 import jp.contest.winter.api.BossHud
 import net.kyori.adventure.text.Component
 import com.destroystokyo.paper.event.entity.EntityPathfindEvent
@@ -41,6 +43,7 @@ import jp.contest.winter.display.bettermodel.ModelBridge
 import jp.contest.winter.display.bettermodel.ModelConfig
 import jp.contest.winter.display.bettermodel.NoOpModelBridge
 import jp.contest.winter.skill.SkillServiceImpl
+import jp.contest.winter.world.MapStageServiceImpl
 import net.kyori.adventure.text.minimessage.MiniMessage
 import org.bukkit.Bukkit
 import org.bukkit.Color
@@ -52,6 +55,9 @@ import org.bukkit.Particle
 import org.bukkit.Sound
 import org.bukkit.World
 import org.bukkit.attribute.Attribute
+import org.bukkit.configuration.file.YamlConfiguration
+import org.bukkit.damage.DamageSource
+import org.bukkit.damage.DamageType
 import org.bukkit.entity.Entity
 import org.bukkit.entity.Enemy
 import org.bukkit.entity.LivingEntity
@@ -80,6 +86,7 @@ import org.bukkit.potion.PotionEffectType
 import org.bukkit.scheduler.BukkitTask
 import org.bukkit.util.Vector
 import java.util.UUID
+import java.util.concurrent.CompletableFuture
 import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -112,7 +119,6 @@ class CombatServiceImpl(
         val type: EnemyType,
         val homeLocation: Location,
         val profile: EnemyProfile = EnemyProfile.resolve(type, null),
-        val extraPlayers: Int = 0,
         var desiredModel: EnemyModelDefinition? = null,
         var modelAttempts: Int = 0,
         var lastNameplate: String? = null,
@@ -163,6 +169,10 @@ class CombatServiceImpl(
         var strikeSequence = 0
         var pendingStrike: PendingStrike? = null
         var pendingImpulse: Vector? = null
+        var landingSlowTicks = 0
+        var landingCheckTick = 0L
+        var shockwaveZundaUntilTick = 0L
+        var shockwaveZundaOwner: UUID? = null
         var actionState: EnemyActionState
             get() = clock.state
             set(value) { clock.set(value) }
@@ -178,9 +188,43 @@ class CombatServiceImpl(
         val move: EnemyStrike, val target: StrikeTarget, val facing: Vector, val attackBase: Boolean
     )
 
-    private val combatTick: Long get() = Bukkit.getCurrentTick().toLong()
+    private var pausedAtTick: Long? = null
+    private var pausedTicks = 0L
+    private val combatTick: Long get() = (pausedAtTick ?: Bukkit.getCurrentTick().toLong()) - pausedTicks
+
+    private data class PausedMotion(val ai: Boolean, val gravity: Boolean, val velocity: Vector)
+    private val pausedMobs = mutableMapOf<UUID, PausedMotion>()
+    private val isPaused: Boolean get() = pausedAtTick != null
+
+    internal fun setSessionPaused(paused: Boolean) {
+        if (paused == isPaused) return
+        if (paused) {
+            pausedAtTick = Bukkit.getCurrentTick().toLong()
+            for ((id, state) in enemyRuntimeStates) {
+                val mob = Bukkit.getEntity(id) as? Mob ?: continue
+                pausedMobs[id] = PausedMotion(mob.hasAI(), mob.hasGravity(), mob.velocity)
+                state.navigation.stop(mob)
+                mob.setAI(false)
+                mob.setGravity(false)
+                mob.velocity = Vector()
+            }
+        } else {
+            pausedTicks += Bukkit.getCurrentTick().toLong() - checkNotNull(pausedAtTick)
+            pausedAtTick = null
+            for ((id, motion) in pausedMobs) {
+                val mob = Bukkit.getEntity(id) as? Mob ?: continue
+                mob.setAI(motion.ai)
+                mob.setGravity(motion.gravity)
+                mob.velocity = motion.velocity
+            }
+            pausedMobs.clear()
+        }
+    }
     private var synchronizedStriker: UUID? = null
     private var weaponDamageProvokes: Boolean? = null
+    private val combatKnockbackCauses = setOf(
+        EntityKnockbackEvent.Cause.DAMAGE, EntityKnockbackEvent.Cause.ENTITY_ATTACK, EntityKnockbackEvent.Cause.SWEEP_ATTACK
+    )
     internal fun isAttributedWeaponDamage(): Boolean = weaponDamageProvokes != null
 
     private fun nextBanditMouthOpenInterval(): Long = Random.nextLong(
@@ -228,7 +272,10 @@ class CombatServiceImpl(
         get() = hearthRegionProvider()
     private var spawningActive: Boolean = false
     private var activeSpawningStage: SeasonStage = SeasonStage.SHIWASU
-    private var activePlayerCount: Int = 1
+    private var initialPlayerCount = 1
+    internal var activePlayerCountProvider: () -> Int = { initialPlayerCount }
+    private val activePlayerCount get() = activePlayerCountProvider().coerceAtLeast(1)
+    private var lastWaveTick: Long? = null
     private var stageElapsedTicks: Long = 0L
     private var nextWaveTick: Long = 20L
     private var lastAnnouncedEscalationTier: Int = 0
@@ -236,7 +283,6 @@ class CombatServiceImpl(
     private var nextSpawnWarningTick = 0L
     private var pendingSpawnStats: EnemyStats? = null
     private var enemySettings = EnemySettings()
-    private var enemySettingsLoading = false
     private val warnedModelFallbacks = mutableSetOf<String>()
 
     init {
@@ -300,6 +346,7 @@ class CombatServiceImpl(
     }
 
     override fun spawnEnemy(type: EnemyType, location: Location): LivingEntity? {
+        if (!allowsIndividualSpawn()) return null
         val point = candidates(type).firstOrNull {
             it.x == location.x && it.y == location.y && it.z == location.z
         } ?: return null
@@ -307,12 +354,40 @@ class CombatServiceImpl(
     }
 
     fun spawnRegistered(type: EnemyType, world: World): LivingEntity? {
+        if (!allowsIndividualSpawn()) return null
         val point = candidates(type).drawSpawn() ?: return null
         return createEnemy(type, point.toLocation(world))
     }
 
     internal fun spawnDebugAt(type: EnemyType, location: Location): LivingEntity? =
-        createEnemy(type, location, enforceSpawnExclusion = false)
+        if (allowsIndividualSpawn()) createEnemy(type, location, enforceSpawnExclusion = false) else null
+
+    private fun allowsIndividualSpawn(): Boolean =
+        !isPaused && (sessionService.phase != GamePhase.ACTIVE ||
+            getActiveEnemyCount() < enemySettings.spawning.concurrentLimit(activePlayerCount))
+
+    private data class SpawnChunk(val worldId: UUID, val x: Int, val z: Int)
+    private val loadingSpawnChunks = mutableSetOf<SpawnChunk>()
+
+    private fun isSpawnChunkReady(world: World, location: Location): Boolean {
+        val key = SpawnChunk(world.uid, location.blockX shr 4, location.blockZ shr 4)
+        if (world.isChunkLoaded(key.x, key.z)) return true
+        if (loadingSpawnChunks.add(key)) {
+            val sessionId = sessionService.sessionId
+            val stage = sessionService.currentStage
+            val mainThread = Bukkit.getScheduler().getMainThreadExecutor(plugin)
+            world.getChunkAtAsync(key.x, key.z).whenCompleteAsync({ _, error ->
+                loadingSpawnChunks.remove(key)
+                if (error == null && !isPaused && spawningActive && sessionService.sessionId == sessionId &&
+                    sessionService.phase == GamePhase.ACTIVE && sessionService.currentStage == stage &&
+                    mapStageService.getWorld(stage) == world
+                ) {
+                    (mapStageService as? MapStageServiceImpl)?.retainLoadedSpawnChunk(world, key.x, key.z)
+                }
+            }, mainThread)
+        }
+        return false
+    }
 
     private fun inBearTerritory(point: Location) =
         config.mapAnchors.bearTerritory(point, mapStageService.resolveZone(point))
@@ -353,17 +428,13 @@ class CombatServiceImpl(
         if (bear && (!inBearTerritory(location) || bearCount() >= BearTuning.HARD_CAP)) return null
         val factory = factories[type] ?: return null
         val world = location.world ?: return null
+        if (!isSpawnChunkReady(world, location)) return null
         if (world.difficulty == Difficulty.PEACEFUL) {
             world.difficulty = Difficulty.NORMAL
             plugin.logger.info("[CombatService] 敵スポーン保護のためワールド '${world.name}' の難易度を NORMAL に変更しました。")
         }
         val spawnLoc = location.clone()
-        spawnLoc.chunk.load(true)
-        val playerCount = sessionService.getParticipants().size
-            .takeIf { it > 0 }
-            ?: Bukkit.getOnlinePlayers().size.coerceAtLeast(1)
-        val scaling = config.presets.playerScaling
-        val extraPlayers = scaling.extraPlayers(playerCount)
+        val extraPlayers = enemySettings.spawning.extraPlayers(activePlayerCount)
         // モデルが未ロードでも抽選済みの個体種とステータスを維持する。
         val modelDef = modelConfig.resolveEnemyBinding(type)
         val profile = EnemyProfile.resolve(type, modelDef?.modelId)
@@ -393,7 +464,6 @@ class CombatServiceImpl(
             type = type,
             homeLocation = Location(world, spawnLoc.x, spawnLoc.y, spawnLoc.z),
             profile = profile,
-            extraPlayers = extraPlayers,
             desiredModel = modelDef
         )
         enemyRuntimeStates[entity.uniqueId] = state
@@ -422,39 +492,49 @@ class CombatServiceImpl(
             stats.copy(knockbackResistance = 0.0) else stats
     }
 
+    private var pendingEnemySettings: Pair<CompletableFuture<Result<String>>, (String) -> Unit>? = null
+
     fun reloadEnemySettings(report: (String) -> Unit) {
-        if (enemySettingsLoading) {
+        if (pendingEnemySettings != null) {
             report("敵パラメータを読み込み中です。")
             return
         }
-        enemySettingsLoading = true
+        val file = plugin.dataFolder.toPath().resolve(EnemySettings.FILE_NAME)
+        val resources = javaClass.classLoader
+        val read = CompletableFuture<Result<String>>()
+        pendingEnemySettings = read to report
         Bukkit.getScheduler().runTaskAsynchronously(plugin, Runnable {
-            val result = runCatching { EnemySettings.load(plugin) }
-            if (!plugin.isEnabled) return@Runnable
-            Bukkit.getScheduler().runTask(plugin, Runnable {
-                enemySettingsLoading = false
-                result.onSuccess { loaded ->
-                    enemySettings = loaded
-                    for ((id, state) in enemyRuntimeStates) {
-                        val mob = Bukkit.getEntity(id) as? LivingEntity ?: continue
-                        if (mob.isDead || !mob.isValid) continue
-                        val parameters = spawnStats(state.profile)
-                        val maxHealth = mob.getAttribute(Attribute.MAX_HEALTH)?.value ?: mob.health
-                        parameters.applyTo(mob, parameters.hpMultiplier(state.extraPlayers), mob.health / maxHealth)
-                        state.modelDef?.let {
-                            modelBridge.updateEntityScale(id, parameters.scale.toFloat())
-                            applyModelHitbox(mob, state, it)
-                        }
-                        state.bear?.refreshMovement()
-                        displayFacade.removeEnemyNameplate(id)
-                        state.lastNameplate = null
-                    }
-                    report("enemies.yml を読み込み、敵パラメータを反映しました。")
-                }.onFailure {
-                    report("enemies.yml の読み込みに失敗しました。現在の設定を維持します。 ${it.message}")
-                }
-            })
+            read.complete(runCatching { EnemySettings.read(file, resources) })
         })
+    }
+
+    private fun applyPendingEnemySettings() {
+        val (read, report) = pendingEnemySettings ?: return
+        val result = read.getNow(null) ?: return
+        pendingEnemySettings = null
+        result.mapCatching { contents ->
+            val yaml = YamlConfiguration()
+            yaml.loadFromString(contents)
+            EnemySettings.parse(yaml)
+        }.onSuccess { loaded ->
+            enemySettings = loaded
+            for ((id, state) in enemyRuntimeStates) {
+                val mob = Bukkit.getEntity(id) as? LivingEntity ?: continue
+                if (mob.isDead || !mob.isValid) continue
+                val parameters = spawnStats(state.profile)
+                parameters.applyNonHealthAttributes(mob)
+                state.modelDef?.let {
+                    modelBridge.updateEntityScale(id, parameters.scale.toFloat())
+                    applyModelHitbox(mob, state, it)
+                }
+                state.bear?.refreshMovement()
+                displayFacade.removeEnemyNameplate(id)
+                state.lastNameplate = null
+            }
+            report("enemies.yml を読み込み、敵パラメータを反映しました。")
+        }.onFailure {
+            report("enemies.yml の読み込みに失敗しました。現在の設定を維持します。 ${it.message}")
+        }
     }
 
     private fun bossPlayerDamage(specialDamage: Double): Double =
@@ -583,7 +663,8 @@ class CombatServiceImpl(
         bearSpawner.start(sessionService.sessionId)
         activeSpawningStage = stage
         if (stage == SeasonStage.SHOGATSU) gateNegotiation.enterShogatsu(stageElapsedTicks)
-        activePlayerCount = playerCount.coerceAtLeast(1)
+        initialPlayerCount = playerCount.coerceAtLeast(1)
+        lastWaveTick = null
         spawningActive = true
         nextSpawnWarningTick = 0L
         nextWaveTick = when (stage) {
@@ -801,6 +882,8 @@ class CombatServiceImpl(
     }
 
     private fun tickCombatLoop() {
+        applyPendingEnemySettings()
+        if (isPaused) return
         if (sessionService.phase == GamePhase.ACTIVE) {
             val activeWorld = mapStageService.getWorld(sessionService.currentStage)
             val activeEnemies = if (activeWorld != null) {
@@ -866,7 +949,8 @@ class CombatServiceImpl(
     }
 
     private fun tickZundaZones(activeWorld: World?, activeEnemies: List<LivingEntity>) {
-        if (zundaZoneTracker.isEmpty()) {
+        val now = combatTick
+        if (zundaZoneTracker.isEmpty() && enemyRuntimeStates.values.none { now < it.shockwaveZundaUntilTick }) {
             enemyRuntimeStates.values.forEach { state ->
                 if (state.zundaStuckGraceTicks > 0L) {
                     state.zundaStuckGraceTicks = (state.zundaStuckGraceTicks - CombatBalance.AI_TICK_INTERVAL).coerceAtLeast(0L)
@@ -874,7 +958,6 @@ class CombatServiceImpl(
             }
             return
         }
-
         val expired = zundaZoneTracker.tick(CombatBalance.AI_TICK_INTERVAL)
         expired.forEach { displayFacade.removeZundaZoneVisual(it.id) }
 
@@ -897,24 +980,20 @@ class CombatServiceImpl(
             val state = enemyRuntimeStates[entity.uniqueId] ?: continue
             val loc = entity.location
             val containing = zundaZoneTracker.findContainingZone(loc.world.name, loc.x, loc.y, loc.z)
-            val owner = containing?.ownerId?.let(Bukkit::getPlayer)?.takeIf { it.isOnline }
-            if (containing != null && state.bear?.let { owner != null && it.canEngage(owner) } != false) {
-                state.zundaStuckGraceTicks = CombatBalance.ZUNDA_EXIT_GRACE_TICKS
-                val slowAmp = if (type == EnemyType.SNOW_ONI) 2 else 4
-                entity.addPotionEffect(PotionEffect(PotionEffectType.SLOWNESS, 25, slowAmp, false, false, false))
+            val splashed = now < state.shockwaveZundaUntilTick
+            val ownerId = if (splashed) state.shockwaveZundaOwner else containing?.ownerId
+            val owner = ownerId?.let(Bukkit::getPlayer)?.takeIf { it.isOnline }
+            if ((containing != null || splashed) &&
+                state.bear?.let { owner != null && it.canEngage(owner) } != false) {
+                applyZundaSlow(entity, state)
                 if (type != EnemyType.SNOW_ONI && !isEnemyDisplaced(entity.uniqueId)) {
                     val v = entity.velocity
                     entity.velocity = Vector(v.x * 0.35, v.y, v.z * 0.35)
                 }
-                val dotDamage = if (type == EnemyType.SNOW_ONI) {
-                    CombatBalance.ZUNDA_ZONE_DOT_DAMAGE_BOSS
-                } else {
-                    CombatBalance.ZUNDA_ZONE_DOT_DAMAGE_NORMAL
-                }
                 if (owner != null) {
-                    damageEnemy(entity, dotDamage, owner, provoke = false)
+                    damageEnemy(entity, zundaDotDamage(type), owner, provoke = false)
                 } else {
-                    entity.damage(dotDamage)
+                    damageEnemy(entity, zundaDotDamage(type), null, provoke = false)
                 }
                 if (entity.isValid && !entity.isDead) {
                     updateNameplate(entity, type)
@@ -926,6 +1005,18 @@ class CombatServiceImpl(
                 state.zundaStuckGraceTicks = (state.zundaStuckGraceTicks - CombatBalance.AI_TICK_INTERVAL).coerceAtLeast(0L)
             }
         }
+    }
+
+    private fun applyZundaSlow(entity: LivingEntity, state: EnemyRuntimeState) {
+        state.zundaStuckGraceTicks = CombatBalance.ZUNDA_EXIT_GRACE_TICKS
+        val amplifier = if (state.type == EnemyType.SNOW_ONI) 2 else 4
+        entity.addPotionEffect(PotionEffect(PotionEffectType.SLOWNESS, 25, amplifier, false, false, false))
+    }
+
+    private fun zundaDotDamage(type: EnemyType): Double = if (type == EnemyType.SNOW_ONI) {
+        CombatBalance.ZUNDA_ZONE_DOT_DAMAGE_BOSS
+    } else {
+        CombatBalance.ZUNDA_ZONE_DOT_DAMAGE_NORMAL
     }
 
     private fun countInSnapshot(enemies: List<LivingEntity>, type: EnemyType): Int =
@@ -957,13 +1048,15 @@ class CombatServiceImpl(
         if (world == null) return
         val useSnapshot = activeWorld == world
 
+        val players = activePlayerCount
+        val scaler = enemySettings.spawning
         val elapsedSeconds = (stageElapsedTicks / 20L).toInt()
         val plan = CombatLogic.computeStageSpawnPlan(
             stage = activeSpawningStage,
-            playerCount = activePlayerCount,
+            playerCount = 1,
             elapsedSeconds = elapsedSeconds,
             raidGraceSeconds = sessionService.activePresetEntry.raidGraceSeconds,
-            scaling = config.presets.playerScaling
+            scaling = config.presets.playerScaling.copy(minPlayers = 1)
         )
 
         // 第3節: 雪鬼ボス出現（1体のみ）
@@ -987,15 +1080,17 @@ class CombatServiceImpl(
             }
         }
 
-        if (stageElapsedTicks < nextWaveTick) return
-        nextWaveTick = stageElapsedTicks + plan.waveIntervalTicks.coerceAtLeast(40L)
+        val waveDue = lastWaveTick?.let { it + scaler.intervalTicks(plan.waveIntervalTicks, players) } ?: nextWaveTick
+        if (stageElapsedTicks < waveDue) return
+        lastWaveTick = stageElapsedTicks
+        val available = (scaler.concurrentLimit(players) - getActiveEnemyCount()).coerceAtLeast(0)
+        if (available == 0) return
 
         when (activeSpawningStage) {
             SeasonStage.SHIWASU -> {
                 val safeLocs = candidates(EnemyType.BANDIT)
                 if (safeLocs.isEmpty()) return
-                val activeBandits = if (useSnapshot) countInSnapshot(activeEnemies, EnemyType.BANDIT) else getActiveEnemyCount(EnemyType.BANDIT)
-                val toSpawn = min(plan.waveBanditCount, (plan.maxConcurrentBandits - activeBandits).coerceAtLeast(0))
+                val toSpawn = min(scaler.waveSize(plan.waveBanditCount, players), available)
                 if (toSpawn > 0) {
                     var spawnedCount = 0
                     var lastLoc: Location? = null
@@ -1014,9 +1109,8 @@ class CombatServiceImpl(
             SeasonStage.SHOGATSU -> {
                 val safeLocs = candidates(EnemyType.BANDIT)
                 if (safeLocs.isEmpty()) return
-                val activeBandits = if (useSnapshot) countInSnapshot(activeEnemies, EnemyType.BANDIT) else getActiveEnemyCount(EnemyType.BANDIT)
                 val extraBandits = if (gateNegotiation.bonusBandits) 1 else 0
-                val toSpawn = min(plan.waveBanditCount + extraBandits, (plan.maxConcurrentBandits + extraBandits - activeBandits).coerceAtLeast(0))
+                val toSpawn = min(scaler.waveSize(plan.waveBanditCount + extraBandits, players), available)
                 val ambush = gateNegotiation.firstWaveAmbush
                 if (toSpawn > 0) {
                     var spawnedCount = 0
@@ -1063,31 +1157,30 @@ class CombatServiceImpl(
                 }
 
                 val banditLocs = candidates(EnemyType.BANDIT)
-                val activeBandits = if (useSnapshot) countInSnapshot(activeEnemies, EnemyType.BANDIT) else getActiveEnemyCount(EnemyType.BANDIT)
-                val banditsToSpawn = min(
-                    plan.waveBanditCount,
-                    (plan.maxConcurrentBandits - activeBandits).coerceAtLeast(0)
-                )
+                val minionLocs = candidates(EnemyType.ONI_MINION)
+                val total = min(scaler.waveSize(plan.waveBanditCount + plan.waveMinionCount, players), available)
+                val minionShare = when {
+                    minionLocs.isEmpty() -> 0
+                    banditLocs.isEmpty() -> min(plan.waveMinionCount, total)
+                    else -> min(plan.waveMinionCount, total / 2)
+                }
+                val banditsToSpawn = total - minionShare
                 if (banditLocs.isNotEmpty() && banditsToSpawn > 0) {
+                    var spawned = 0
                     repeat(banditsToSpawn) {
                         val loc = banditLocs.drawSpawn()?.toLocation(world) ?: return@repeat
-                        createEnemy(EnemyType.BANDIT, loc)
+                        if (createEnemy(EnemyType.BANDIT, loc) != null) spawned++
                     }
-                    plugin.logger.info("[CombatService] ウェーブ出現: stage=SETSUBUN type=BANDIT count=$banditsToSpawn")
+                    if (spawned > 0) plugin.logger.info("[CombatService] ウェーブ出現: stage=SETSUBUN type=BANDIT count=$spawned")
                 }
 
-                val minionLocs = candidates(EnemyType.ONI_MINION)
-                val activeMinions = if (useSnapshot) countInSnapshot(activeEnemies, EnemyType.ONI_MINION) else getActiveEnemyCount(EnemyType.ONI_MINION)
-                val minionsToSpawn = min(
-                    plan.waveMinionCount,
-                    (plan.maxConcurrentMinions - activeMinions).coerceAtLeast(0)
-                )
-                if (minionLocs.isNotEmpty() && minionsToSpawn > 0) {
-                    repeat(minionsToSpawn) {
+                if (minionShare > 0) {
+                    var spawned = 0
+                    repeat(minionShare) {
                         val loc = minionLocs.drawSpawn()?.toLocation(world) ?: return@repeat
-                        createEnemy(EnemyType.ONI_MINION, loc)
+                        if (createEnemy(EnemyType.ONI_MINION, loc) != null) spawned++
                     }
-                    plugin.logger.info("[CombatService] ウェーブ出現: stage=SETSUBUN type=ONI_MINION count=$minionsToSpawn")
+                    if (spawned > 0) plugin.logger.info("[CombatService] ウェーブ出現: stage=SETSUBUN type=ONI_MINION count=$spawned")
                 }
             }
             SeasonStage.RISSHUN -> Unit
@@ -1301,8 +1394,6 @@ class CombatServiceImpl(
         val slowed = isMovementRestricted(mob, state)
         val key = when {
             state.zundaStuckGraceTicks > 0L && state.modelDef?.animation("zunda_stuck") != null -> "zunda_stuck"
-            mob.fireTicks > 0 && (slowed || state.pursuit.travel == EnemyTravel.MARCHING) &&
-                state.modelDef?.animation("mochi_hot") != null -> "mochi_hot"
             slowed && state.modelDef?.animation("mochi_stuck") != null -> "mochi_stuck"
             state.pursuit.travel == EnemyTravel.CHASING_PLAYER && !slowed -> state.pursuit.travel.animation
             state.navigation.isSteeringDirectly || mob.pathfinder.hasPath() -> EnemyTravel.MARCHING.animation
@@ -1369,11 +1460,7 @@ class CombatServiceImpl(
         // パターン3: 一定間隔で子分召喚（開口クールダウン完了時のみ咆哮開口）
         if (state.summonCooldownTicks <= 0L) {
             state.summonCooldownTicks = combatTuning.snowOniSummonCooldownTicks
-            val minionCap = config.presets.playerScaling.scaleEnemyCount(5, activePlayerCount)
-            val currentMinions = getActiveEnemyCount(EnemyType.ONI_MINION)
-            val desired = if (activePlayerCount >= 3) 2 else 1
-            val summonCount = min(desired, (minionCap - currentMinions).coerceAtLeast(0))
-            if (summonCount > 0) {
+            if (oniSummonCount() > 0) {
                 if (canOpenMouth) {
                     state.mouthOpenCooldownTicks = nextSnowOniMouthOpenInterval()
                     enterMouthOpen(
@@ -1392,19 +1479,25 @@ class CombatServiceImpl(
         }
     }
 
+    private fun oniSummonCount(): Int {
+        val players = activePlayerCount
+        val scaler = enemySettings.spawning
+        val available = (scaler.concurrentLimit(players) - getActiveEnemyCount()).coerceAtLeast(0)
+        return min(scaler.summonCount(1, players), available)
+    }
+
     private fun summonOniMinions(mob: Mob) {
-        val minionCap = config.presets.playerScaling.scaleEnemyCount(4, activePlayerCount)
-        val currentMinions = getActiveEnemyCount(EnemyType.ONI_MINION)
-        val desired = if (activePlayerCount >= 3) 2 else 1
-        val summonCount = min(desired, (minionCap - currentMinions).coerceAtLeast(0))
+        val summonCount = oniSummonCount()
         if (summonCount <= 0) return
         val world = mob.world
         world.playSound(mob.location, Sound.ENTITY_EVOKER_PREPARE_SUMMON, 0.95f, 1.2f)
         world.spawnParticle(Particle.SNOWFLAKE, mob.location.clone().add(0.0, 1.5, 0.0), 30, 1.2, 0.9, 1.2, 0.05)
         repeat(summonCount) { idx ->
-            val offsetX = if (idx % 2 == 0) 2.0 else -2.0
-            val spawnLoc = mob.location.clone().add(offsetX, 0.0, 0.5)
-            if (spawnLoc.block.type.isAir && spawnLoc.clone().add(0.0, 1.0, 0.0).block.type.isAir) {
+            val angle = 2.0 * Math.PI * idx / summonCount
+            val spawnLoc = mob.location.clone().add(Math.cos(angle) * 2.0, 0.0, Math.sin(angle) * 2.0)
+            if (isSpawnChunkReady(world, spawnLoc) &&
+                spawnLoc.block.type.isAir && spawnLoc.clone().add(0.0, 1.0, 0.0).block.type.isAir
+            ) {
                 createEnemy(EnemyType.ONI_MINION, spawnLoc)
             }
         }
@@ -1733,6 +1826,12 @@ class CombatServiceImpl(
         }
         mob.world.spawnParticle(Particle.SNOWFLAKE, mob.location, if (boss) 28 else 8,
             if (boss) 2.2 else 0.55, 0.22, if (boss) 2.2 else 0.55, 0.03)
+    }
+
+    private fun meleeCooldown(state: EnemyRuntimeState): Long = if (state.type == EnemyType.SNOW_ONI) {
+        combatTuning.snowOniMeleeCooldownTicks
+    } else {
+        combatTuning.banditMeleeCooldownTicks
     }
 
     private fun holdEnemy(mob: Mob, state: EnemyRuntimeState) {
@@ -2160,7 +2259,7 @@ class CombatServiceImpl(
                 if (combatTick >= bear.until) finishBear(id, natural = true)
             }
         }
-        if (enemyRuntimeStates.isEmpty()) return
+        if (isPaused || enemyRuntimeStates.isEmpty()) return
         val activeGame = phase == GamePhase.ACTIVE
         for ((id, state) in enemyRuntimeStates.toList()) {
             val entity = Bukkit.getEntity(id) as? LivingEntity ?: continue
@@ -2169,6 +2268,11 @@ class CombatServiceImpl(
             updateNameplate(entity, state.type)
             displayFacade.alignEnemyNameplate(entity)
             val mob = entity as? Mob ?: continue
+            if (state.landingSlowTicks > 0 && combatTick >= state.landingCheckTick &&
+                (mob.isOnGround || mob.isInWater)) {
+                mob.addPotionEffect(PotionEffect(PotionEffectType.SLOWNESS, state.landingSlowTicks, 1, false, false, false))
+                state.landingSlowTicks = 0
+            }
             if (state.type == EnemyType.WINTER_BEAR) {
                 state.clock.tick(combatTick)
                 state.pendingImpulse?.let {
@@ -2243,7 +2347,10 @@ class CombatServiceImpl(
                 holdEnemy(mob, state)
             }
             state.clock.tick(combatTick) {
-                state.pendingStrike?.let { strikeHit(mob, state, it) }
+                state.pendingStrike?.let {
+                    state.nextAttackReadyTick = state.clock.endsAtTick + meleeCooldown(state)
+                    strikeHit(mob, state, it)
+                }
             }
             if (state.actionState != before) {
                 state.pendingStrike = null
@@ -2251,11 +2358,7 @@ class CombatServiceImpl(
                     EnemyActionState.RECOVERING -> playEnemyStateAnim(mob, state, "recover", forceRestart = true)
                     EnemyActionState.NORMAL -> {
                         state.oneShotAnimTicks = 0L
-                        state.nextAttackReadyTick = combatTick + if (state.type == EnemyType.SNOW_ONI) {
-                            combatTuning.snowOniMeleeCooldownTicks
-                        } else {
-                            combatTuning.banditMeleeCooldownTicks
-                        }
+                        if (before != EnemyActionState.ATTACKING) state.navigation.replan()
                         playLocomotion(mob, state)
                     }
                     else -> Unit
@@ -2268,7 +2371,8 @@ class CombatServiceImpl(
         mob.isValid && !mob.isDead && mob.health > 0.0 && mob.uniqueId !in defeatedBears && kotatsuTrapService?.isEnemySleeping(mob.uniqueId) != true
 
     private fun applyImpact(
-        mob: Mob, state: EnemyRuntimeState, origin: Location, blownAway: Boolean, deferVelocity: Boolean = false
+        mob: Mob, state: EnemyRuntimeState, origin: Location, blownAway: Boolean, deferVelocity: Boolean = false,
+        shockwave: MochiShockwave? = null, fallbackDirection: Vector = Vector(0.0, 0.0, 1.0)
     ) {
         holdEnemy(mob, state)
         state.pendingStrike = null
@@ -2276,16 +2380,23 @@ class CombatServiceImpl(
         state.quickThrowTargetLoc = null
         state.pendingOniSkill = null
         state.pendingOniTargetLoc = null
+        if (state.stateRemainingTicks > 0L && state.mouthStuffedElapsedTicks == 0L) {
+            state.mouthOpenCooldownTicks = if (state.type == EnemyType.SNOW_ONI) {
+                nextSnowOniMouthOpenInterval()
+            } else {
+                nextBanditMouthOpenInterval()
+            }
+        }
         state.mouthOpenElapsedTicks = 0L
+        state.mouthStuffedElapsedTicks = 0L
         state.stateRemainingTicks = 0L
         if (state.bear == null) state.mouthOpenCooldownTicks = nextBanditMouthOpenInterval()
         state.oneShotAnimTicks = 0L
         displayFacade.removeEnemyAlertPlate(mob.uniqueId)
-        val direction = EnemyNavigation.forward(origin, mob.location)
-            ?: Vector(0.0, 0.0, 1.0)
+        val direction = EnemyNavigation.forward(origin, mob.location) ?: fallbackDirection.clone()
         val boss = state.type == EnemyType.SNOW_ONI
         val scale = if (boss) { if (blownAway) 0.75 else 0.60 } else 1.0
-        val impulse = direction.multiply((if (blownAway) 1.45 else 0.85) * scale)
+        val impulse = shockwave?.velocity(direction) ?: direction.multiply((if (blownAway) 1.45 else 0.85) * scale)
             .setY((if (blownAway) 0.48 else 0.28) * scale)
         state.pendingImpulse = impulse.takeIf { deferVelocity }
         if (!deferVelocity) mob.velocity = impulse
@@ -2317,20 +2428,110 @@ class CombatServiceImpl(
         return applyEnemyImpact(closest, player.location, blownAway)
     }
 
-    internal fun applyShockwave(player: Player) {
+    internal fun applyShockwave(player: Player, ammo: MochiAmmoType) {
+        val effect = MochiShockwave.forAmmo(ammo)
         val eye = player.eyeLocation
-        val forward = eye.direction
+        val forward = eye.clone().apply { pitch = 0f }.direction
         val origin = player.location
-        val range = EnemyTactics.SHOCKWAVE_RANGE
-        for (target in player.world.getNearbyLivingEntities(origin, range)) {
-            val center = target.boundingBox.center.toLocation(player.world)
-            val delta = center.subtract(eye).toVector()
-            if (delta.lengthSquared() > range * range || delta.lengthSquared() < 1.0e-6 ||
-                delta.normalize().dot(forward) < 0.65 || !player.hasLineOfSight(target)) continue
-            if (applyEnemyImpact(target, origin, blownAway = true) && target is Mob) {
-                enemyRuntimeStates[target.uniqueId]?.let { acquireDefender(target, it, player, attacked = true) }
+        val world = player.world
+        val range = MochiShockwave.RANGE
+        val eyeVector = eye.toVector()
+        val fireSource = if (effect.fireDamage > 0.0) {
+            DamageSource.builder(DamageType.IN_FIRE).withCausingEntity(player).build()
+        } else null
+        var zundaCenter: Location? = null
+        var closestZundaHit = Double.POSITIVE_INFINITY
+        for (target in world.getNearbyLivingEntities(eye, range)) {
+            val mob = target as? Mob ?: continue
+            val state = enemyRuntimeStates[mob.uniqueId] ?: continue
+            if (!canReceiveImpact(mob) || !MochiShockwave.intersects(eyeVector, forward, mob.boundingBox) ||
+                !player.hasLineOfSight(mob)) continue
+            acquireDefender(mob, state, player, attacked = true)
+
+            if (fireSource != null) {
+                igniteWithMochi(mob)
+                val loot = when (state.profile) {
+                    EnemyProfile.BANDIT_FIREWOOD -> ItemId.FIREWOOD
+                    EnemyProfile.BANDIT_FOOD -> ItemId.SNOW_VEGETABLE
+                    else -> null
+                }
+                if (loot != null) dropEnemyItem(world, mob.location, skillService.createItem(loot, 1))
+                mob.noDamageTicks = 0
+                mob.damage(effect.fireDamage, fireSource)
+            }
+            if (effect.zundaTicks > 0) {
+                val feet = mob.location
+                val distance = origin.distanceSquared(feet)
+                if (distance < closestZundaHit) {
+                    zundaCenter = feet
+                    closestZundaHit = distance
+                }
+                state.shockwaveZundaUntilTick = combatTick + effect.zundaTicks
+                state.shockwaveZundaOwner = player.uniqueId
+                applyZundaSlow(mob, state)
+                damageEnemy(mob, zundaDotDamage(state.type), player, provoke = false)
+            }
+            if (!canReceiveImpact(mob)) continue
+
+            val playBlownAway = state.clock.shockwave(combatTick)
+            applyImpact(mob, state, origin, playBlownAway, shockwave = effect, fallbackDirection = forward)
+            if (effect.landingSlowTicks > 0) {
+                state.landingSlowTicks = effect.landingSlowTicks
+                state.landingCheckTick = combatTick + 4L
+            }
+            if (effect.zundaTicks > 0) {
+                playEnemyStateAnim(mob, state, "zunda_stuck", loop = true, forceRestart = true)
             }
         }
+        if (effect.zundaTicks > 0) {
+            val center = zundaCenter ?: origin.clone().add(forward.clone().multiply(MochiShockwave.ZUNDA_DISTANCE))
+            val loadedCenter = center.takeIf { world.isChunkLoaded(it.blockX shr 4, it.blockZ shr 4) } ?: origin
+            spawnZundaZone(loadedCenter, player.uniqueId, sessionService.sessionId)
+        }
+        playShockwaveEffects(origin, forward, effect)
+    }
+
+    private fun playShockwaveEffects(origin: Location, forward: Vector, effect: MochiShockwave) {
+        val world = origin.world
+        val center = origin.clone().add(0.0, 0.8, 0.0)
+        when (effect) {
+            MochiShockwave.FRESH -> {
+                val ring = center.clone().add(forward.clone().multiply(2.7))
+                for (point in 0 until 24) {
+                    val angle = point * Math.PI / 12.0
+                    val loc = ring.clone().add(kotlin.math.cos(angle) * 2.0, 0.0, kotlin.math.sin(angle) * 2.0)
+                    world.spawnParticle(Particle.CLOUD, loc, 2, 0.1, 0.1, 0.1, 0.03)
+                }
+                world.playSound(origin, Sound.ENTITY_GENERIC_EXPLODE, 0.8f, 0.65f)
+                world.playSound(origin, Sound.BLOCK_NOTE_BLOCK_BASEDRUM, 1.0f, 0.55f)
+            }
+            MochiShockwave.ROASTED -> {
+                val side = Vector(-forward.z, 0.0, forward.x)
+                for (step in 1..5) for (ray in -2..2) {
+                    val loc = center.clone().add(forward.clone().multiply(step.toDouble()))
+                        .add(side.clone().multiply(ray * step * 0.21))
+                    world.spawnParticle(Particle.FLAME, loc, 3, 0.18, 0.18, 0.18, 0.08)
+                    world.spawnParticle(Particle.LAVA, loc, 1, 0.12, 0.12, 0.12, 0.02)
+                }
+                world.playSound(origin, Sound.ENTITY_BLAZE_SHOOT, 0.9f, 0.75f)
+                world.playSound(origin, Sound.BLOCK_FIRE_AMBIENT, 0.8f, 1.25f)
+            }
+            MochiShockwave.ZUNDA -> {
+                val splash = center.add(forward.clone().multiply(1.5))
+                world.spawnParticle(Particle.DUST, splash, 30, 0.8, 0.35, 0.8, 0.0, zundaDustOptions)
+                world.spawnParticle(Particle.ITEM_SLIME, splash, 24, 0.7, 0.3, 0.7, 0.12)
+                world.playSound(origin, Sound.ENTITY_SLIME_SQUISH, 0.9f, 1.25f)
+            }
+        }
+    }
+
+    private fun igniteWithMochi(target: LivingEntity) {
+        target.persistentDataContainer.set(
+            CombatBalance.KEY_INTENTIONAL_BURN_UNTIL,
+            PersistentDataType.LONG,
+            combatTick + 50L
+        )
+        target.fireTicks = maxOf(target.fireTicks, 40)
     }
 
     internal fun isEnemyDisplaced(id: UUID): Boolean {
@@ -2365,10 +2566,20 @@ class CombatServiceImpl(
         if (weaponDamageProvokes != false || state.bear != null) acquireDefender(mob, state, player, attacked = true)
         val directMelee = event.damager == player && event.cause == org.bukkit.event.entity.EntityDamageEvent.DamageCause.ENTITY_ATTACK
         if (weaponDamageProvokes == null && directMelee && (player.isSprinting || event.damage >= 6.0) &&
-            canReceiveImpact(mob) && state.bear?.brain?.canTakeImpact(false, combatTick) != false && state.clock.meleeImpact(combatTick)) {
+            canReceiveImpact(mob) && state.bear?.brain?.canTakeImpact(false, combatTick) != false &&
+            state.clock.impact(combatTick, blownAway = false)) {
             applyImpact(mob, state, player.location, blownAway = false, deferVelocity = true)
         } else if (weaponDamageProvokes == null) {
             state.bear?.react(BearAction.HURT, combatTick)
+        }
+    }
+
+    @EventHandler(priority = EventPriority.HIGHEST, ignoreCancelled = true)
+    fun onEnemyKnockback(event: EntityKnockbackEvent) {
+        val state = enemyRuntimeStates[event.entity.uniqueId] ?: return
+        if (state.actionState == EnemyActionState.BLOWN_AWAY || state.actionState == EnemyActionState.KNOCKBACK ||
+            state.clock.resistsFlinch(combatTick) && event.cause in combatKnockbackCauses) {
+            event.isCancelled = true
         }
     }
 
@@ -2668,6 +2879,10 @@ class CombatServiceImpl(
 
     @EventHandler(priority = EventPriority.HIGH, ignoreCancelled = true)
     fun onEnemyDamage(event: EntityDamageEvent) {
+        if (isPaused && resolveEnemyType(event.entity) != null) {
+            event.isCancelled = true
+            return
+        }
         if (event.cause == EntityDamageEvent.DamageCause.FALL &&
             resolveEnemyType(event.entity) == EnemyType.SNOW_ONI
         ) {
@@ -2721,6 +2936,10 @@ class CombatServiceImpl(
         val attackerEntity = (damager as? Projectile)?.shooter as? Entity ?: damager
         val attackerType = resolveEnemyType(attackerEntity)
         val victimType = resolveEnemyType(event.entity)
+        if (isPaused && (attackerType != null || projId != null)) {
+            event.isCancelled = true
+            return
+        }
 
         // 敵同士のダメージ・雪塊誤爆を完全防止
         if (CombatLogic.isFriendlyEnemyPair(attackerType, victimType) ||
@@ -2769,8 +2988,7 @@ class CombatServiceImpl(
         val proj = event.entity
         val projId = proj.persistentDataContainer.get(PdcKeys.PROJECTILE_ID, PersistentDataType.STRING) ?: return
         displayFacade.removeProjectileDisplay(proj.uniqueId)
-        if (sessionService.phase == GamePhase.TRANSITIONING &&
-            event.hitEntity?.let { enemyRuntimeStates[it.uniqueId]?.bear } != null) {
+        if (isPaused) {
             proj.remove()
             return
         }
@@ -3018,7 +3236,7 @@ class CombatServiceImpl(
                     EnemyType.BANDIT -> {
                         stats?.mochiCritical(sid, shooter?.uniqueId, cancelled = false)
                         damage += CombatBalance.BANDIT_STUFFED_BONUS_DAMAGE
-                        state.actionState = EnemyActionState.MOUTH_STUFFED_STUN
+                        state.clock.stuffMouth()
                         state.stateRemainingTicks = CombatBalance.BANDIT_STUFFED_STUN_TICKS
                         state.mouthStuffedElapsedTicks = 0L
                         if (state.modelDef == null) {
@@ -3046,7 +3264,7 @@ class CombatServiceImpl(
                         damage += CombatBalance.SNOW_ONI_CANCEL_BONUS_DAMAGE
                         state.pendingOniSkill = null
                         state.pendingOniTargetLoc = null
-                        state.actionState = EnemyActionState.MOUTH_STUFFED_STUN
+                        state.clock.stuffMouth()
                         state.stateRemainingTicks = CombatBalance.SNOW_ONI_CANCEL_STUN_TICKS
                         state.mouthStuffedElapsedTicks = 0L
                         if (state.modelDef == null) {
@@ -3079,12 +3297,7 @@ class CombatServiceImpl(
                 targetWorld.spawnParticle(Particle.FLAME, fxLoc, 14, 0.35, 0.35, 0.35, 0.04)
                 targetWorld.spawnParticle(Particle.SMOKE, fxLoc, 10, 0.3, 0.3, 0.3, 0.03)
                 targetWorld.playSound(fxLoc, Sound.BLOCK_FIRE_EXTINGUISH, 0.75f, 1.3f)
-                target.persistentDataContainer.set(
-                    CombatBalance.KEY_INTENTIONAL_BURN_UNTIL,
-                    PersistentDataType.LONG,
-                    combatTick + 50L
-                )
-                target.fireTicks = maxOf(target.fireTicks, 40)
+                igniteWithMochi(target)
                 if (targetType == EnemyType.BANDIT) {
                     val droppedMat = listOf(ItemId.SCRAP, ItemId.FIREWOOD, ItemId.SNOW_VEGETABLE).random()
                     dropEnemyItem(targetWorld, target.location, skillService.createItem(droppedMat, 1))
@@ -3095,15 +3308,27 @@ class CombatServiceImpl(
                     val high = impactLoc.y >= target.location.y + target.height * CombatBalance.HEAD_HIT_HEIGHT_RATIO
                     bear.react(if (high) BearAction.MOCHI_NOSE else BearAction.MOCHI_STUCK, combatTick)
                 }
-            } else if (state != null && state.actionState == EnemyActionState.NORMAL && state.oneShotAnimTicks <= 0L) {
+            } else if (state != null && state.actionState == EnemyActionState.NORMAL &&
+                !state.clock.resistsFlinch(combatTick) && state.oneShotAnimTicks <= 0L) {
                 playEnemyStateAnim(target, state, "hurt", loop = null, forceRestart = true, protectTicks = 10L)
             }
 
-            if (shooter != null) {
+            val dealDamage = {
                 damageEnemy(target, damage, shooter)
-                kotatsuTrapService?.onEnemyDamagedByPlayer(target, damage)
+                if (shooter != null) kotatsuTrapService?.onEnemyDamagedByPlayer(target, damage)
+            }
+            if (ammoType == MochiAmmoType.ROASTED && target is Mob && state != null) {
+                val flinched = state.clock.roastedHit(combatTick) {
+                    target.noDamageTicks = 0
+                    dealDamage()
+                    canReceiveImpact(target)
+                }
+                if (flinched) {
+                    val origin = shooter?.location ?: impactLoc.clone().subtract(proj.velocity)
+                    applyImpact(target, state, origin, blownAway = false)
+                }
             } else {
-                target.damage(damage)
+                dealDamage()
             }
             updateNameplate(target, targetType)
             if (target.uniqueId in defeatedBears) {
@@ -3114,7 +3339,9 @@ class CombatServiceImpl(
                 applyEnemyImpact(target, shooter?.location ?: impactLoc.clone().subtract(proj.velocity), blownAway = false)
             }
 
-            if (bear == null && !target.isDead && target.health > 0.0 && kotatsuTrapService?.isEnemySleeping(target.uniqueId) != true) {
+            if (bear == null && ammoType == MochiAmmoType.FRESH && !target.isDead && target.health > 0.0 &&
+                (isCrit || state?.clock?.resistsFlinch(combatTick) != true) &&
+                kotatsuTrapService?.isEnemySleeping(target.uniqueId) != true) {
                 val anchor = resolveGroundAnchor(target.location)
                 if (targetType == EnemyType.SNOW_ONI) {
                     if (displayFacade.canApplyMochiToBoss(target.uniqueId)) {
