@@ -42,6 +42,14 @@ class BetterModelBridge(
     private val propTrackers = linkedMapOf<String, PropEntry>()
     private val playback = AnimationPlaybackTracker()
 
+    /*
+     * BetterModel の sight-trace は、視界外と判定した視聴者にアニメーション更新を送らない。
+     * 更新は変化分だけで、誰か1人が受け取ると送信済みになる。部位は大きさ0で生成されて最初の更新で
+     * 本来の大きさになるため、その瞬間に別の方向を見ていた視聴者には、動かない部位（待機中の脚や腰）が
+     * 消えたままになる。モデルごとに無効化し、追跡中の全員へ同じ更新を送る。
+     */
+    private val trackerModifier = TrackerModifier.DEFAULT.toBuilder().sightTrace(false).build()
+
     override val isAvailable: Boolean = true
 
     override fun isModelLoaded(modelId: String): Boolean =
@@ -62,7 +70,7 @@ class BetterModelBridge(
             detachModel(entity)
             val hideBase = EntityHideOption(true, true, true, false)
             val safeScale = scale.takeIf { it.isFinite() && it > 0f } ?: 1.0f
-            val tracker = renderer.getOrCreate(BukkitAdapter.adapt(entity), TrackerModifier.DEFAULT) { created ->
+            val tracker = renderer.getOrCreate(BukkitAdapter.adapt(entity), trackerModifier) { created ->
                 createdTracker = created
                 created.scaler(ModelScaler.value(safeScale))
                 // 配信開始前に検証し、モデルを受信した視聴者にだけ非表示を適用する。
@@ -108,7 +116,7 @@ class BetterModelBridge(
 
         return try {
             val loc = Location(world, location.x, location.y, location.z, yaw, 0f)
-            val tracker = renderer.create(BukkitAdapter.adapt(loc), TrackerModifier.DEFAULT)
+            val tracker = renderer.create(BukkitAdapter.adapt(loc), trackerModifier)
             propTrackers[key] = PropEntry(
                 key = key,
                 modelId = modelId,
