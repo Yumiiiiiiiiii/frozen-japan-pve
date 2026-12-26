@@ -124,7 +124,7 @@ object ModelConfigLoader {
                     runCatching { yaml.save(file) }
                 }
             }
-            return loadFromYaml(yaml)
+            return loadFromYaml(yaml, plugin.logger::warning)
         }
         val stream = plugin.getResource(ModelConfig.RESOURCE_PATH) ?: return ModelConfig.EMPTY
         return InputStreamReader(stream, StandardCharsets.UTF_8).use { loadFromReader(it) }
@@ -133,7 +133,7 @@ object ModelConfigLoader {
     fun loadFromReader(reader: Reader): ModelConfig =
         loadFromYaml(YamlConfiguration.loadConfiguration(reader))
 
-    fun loadFromYaml(yaml: YamlConfiguration): ModelConfig {
+    fun loadFromYaml(yaml: YamlConfiguration, warn: (String) -> Unit = {}): ModelConfig {
         val enemyBindings = linkedMapOf<EnemyType, EnemyBinding>()
         val bindingsSection = yaml.getConfigurationSection("enemy-bindings")
         if (bindingsSection != null) {
@@ -200,6 +200,10 @@ object ModelConfigLoader {
                         }
                     }
                 }
+                if (modelId == "winter_bear") {
+                    anims.putIfAbsent("attack_left", anims["attack"] ?: "attack_left")
+                    for (clip in listOf("search_food", "stumble", "zunda_stuck")) anims.putIfAbsent(clip, clip)
+                }
                 enemies[key] = EnemyModelDefinition(
                     modelId = modelId,
                     mouthBone = mouthBone,
@@ -210,6 +214,20 @@ object ModelConfigLoader {
                     animations = anims
                 )
             }
+        }
+
+        // 旧版の models.yml には冬熊のモデル定義だけがある。
+        val bear = EnemyType.WINTER_BEAR
+        val binding = enemyBindings[bear]
+        if (binding != null) {
+            val valid = binding.variants.filter { it.first in enemies }
+            if (valid.isEmpty() || valid.size != binding.variants.size) {
+                warn("enemy-bindings.WINTER_BEAR の不明なモデルを除外しました")
+                if (valid.isEmpty()) enemyBindings.remove(bear) else enemyBindings[bear] = EnemyBinding(valid)
+            }
+        }
+        if ("winter_bear" in enemies) {
+            enemyBindings.putIfAbsent(bear, EnemyBinding(listOf("winter_bear" to 1)))
         }
 
         val props = linkedMapOf<String, PropModelDefinition>()

@@ -17,6 +17,24 @@
       }
     },
     {
+      "type": "bitmap",
+      "file": "winter:ui/generated/book_ready.png",
+      "height": 8,
+      "ascent": 7,
+      "chars": [
+        "\ue814"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "winter:ui/generated/book_locked.png",
+      "height": 8,
+      "ascent": 7,
+      "chars": [
+        "\ue815"
+      ]
+    },
+    {
       "type": "reference",
       "id": "minecraft:include/default"
     },

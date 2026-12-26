@@ -71,3 +71,38 @@ button.hot,.red,button[aria-pressed=true]{background:var(--rust);color:white;box
 .graph span:first-child{left:77px}
 
 #cold:before,#base:before{display:none}
+
+#recipes nav{gap:1px}
+#recipes nav button{width:65px}
+#recipes nav button:nth-child(2){width:81px}
+#recipes nav button:last-child{width:47px}
+#recipes aside{top:32px}
+#recipes .grid h2{top:-13px;line-height:9px;white-space:nowrap}
+#recipes .grid .item{position:absolute;top:4px;left:12px;width:19px;height:19px}
+#recipes .tile-name{position:absolute;top:24px;left:0;width:36px}
+#recipes .grid .tile-badge{position:absolute;top:0;left:1px;width:10px;height:9px;text-align:center;line-height:9px;transform:none;color:#237452}
+#recipes .tile-badge.locked{color:#545e65}
+#recipes article{line-height:9px;background:transparent}
+#recipes .book-name,#recipes .hero,#recipes .rank,#recipes .effect,#recipes .book-rule,#recipes .book-materials{position:absolute;left:0;width:120px}
+#recipes .book-name{top:9px;text-align:center;color:var(--ink);font-size:8px}
+#recipes .hero{top:22px;height:19px;background-size:100% 19px}
+#recipes .hero .item{top:0;left:50px;width:20px;height:19px}
+#recipes .rank{top:45px;color:#237452}
+#recipes .rank.locked{color:#a34027}
+#recipes .effect{top:54px}
+#recipes .book-rule{top:94px;height:1px;background:var(--line)}
+#recipes .book-materials{top:99px}
+#recipes .book-material-head,#recipes .book-material-row{display:grid;grid-template-columns:45px 36px 31px;gap:4px;height:9px}
+#recipes .book-material-head{color:var(--pine);font-size:5.5px}
+#recipes .book-material-row span:nth-child(2){color:#295572}
+#recipes .book-materials span:last-child{text-align:right}
+#recipes article span{display:block;height:9px;white-space:nowrap}
+#recipes [data-align=right]{text-align:right}
+#recipes .execute span{position:absolute;top:9px;left:4px;width:54px;line-height:9px}
+#recipes.sample .execute:has(.blocked)::before,#recipes .execute[data-blocked]::before{background:#c6cecc;box-shadow:inset 0 -1.5px #a1aeae}
+#recipes.sample .execute .blocked:after{color:#354044}
+#recipes.sample .book-material-row [data-align=right]{color:#238452}
+#recipes.sample .book-material-row.missing [data-align=right]{color:#c04021}
+#recipes.sample .book-name [data-sample]:after,#recipes.sample .effect [data-sample]:after,
+#recipes.sample .rank [data-sample]:after,#recipes.sample .book-material-row [data-sample]:after{font-size:8px}
+#recipes .bag{padding:0;font-size:6.5px}

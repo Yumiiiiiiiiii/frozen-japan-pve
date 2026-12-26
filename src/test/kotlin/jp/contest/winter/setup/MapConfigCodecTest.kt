@@ -1,5 +1,7 @@
 package jp.contest.winter.setup
 
+import jp.contest.winter.combat.bearTerritory
+import org.bukkit.Location
 import jp.contest.winter.api.AnchorPoint
 import jp.contest.winter.api.BoundingBox3i
 import jp.contest.winter.api.EnemyType
@@ -47,10 +49,12 @@ class MapConfigCodecTest {
         val dashboard = AnchorPoint(2.5, 65.0, -2.5, 180f, 0f)
         val garage = AnchorPoint(8.5, 65.0, 6.5, 90f, 0f)
         val mochiUsu = AnchorPoint(-6.5, 65.0, 2.5, -90f, 0f)
+        val shrines = listOf(AnchorPoint(-78.5, 109.0, -31.5, -90f), AnchorPoint(9.5, 65.0, -4.5, 180f))
 
         val yaml = YamlConfiguration()
         MapConfigCodec.writeMapAnchors(
-            yaml, original, dashboard, forceLoadChunkRadius = 3, garageAnchor = garage, mochiUsuAnchor = mochiUsu
+            yaml, original, dashboard, forceLoadChunkRadius = 3, garageAnchor = garage, mochiUsuAnchor = mochiUsu,
+            shrineBoxes = shrines
         )
         val raw = yaml.saveToString()
 
@@ -66,7 +70,28 @@ class MapConfigCodecTest {
         assertEquals(dashboard, reloadedDashboard)
         assertEquals(garage, reloadedGarage)
         assertEquals(mochiUsu, MapConfigCodec.readMochiUsuAnchor(reloadedYaml))
+        assertEquals(shrines, MapConfigCodec.readShrineBoxes(reloadedYaml))
+        assertEquals(shrines, SpawnPoints().points(PointKind.SHRINE, reloaded, shrineBoxes = shrines))
         assertEquals(3, reloadedYaml.getInt("force-load-chunk-radius"))
+    }
+
+    @Test
+    fun `賽銭箱は省略可能で不正または重複した座標を読み飛ばす`() {
+        val yaml = YamlConfiguration()
+        val warnings = mutableListOf<String>()
+        assertTrue(MapConfigCodec.readShrineBoxes(yaml) { warnings += it }.isEmpty())
+        assertTrue(warnings.isEmpty())
+        yaml.loadFromString("""
+            stations:
+              shrine-boxes:
+                - {x: -78.5, y: 109, z: -31.5, yaw: -90}
+                - {x: -78.2, y: 109, z: -31.5}
+                - {x: -78.5, z: -29.5}
+                - {x: -78.5, y: 109, z: -29.5, yaw: .nan}
+                - false
+        """.trimIndent())
+        assertEquals(listOf(AnchorPoint(-78.5, 109.0, -31.5, -90f)), MapConfigCodec.readShrineBoxes(yaml) { warnings += it })
+        assertEquals(4, warnings.size)
     }
 
     @Test
@@ -110,12 +135,42 @@ class MapConfigCodecTest {
     fun `seeded draws only use centered registrations preserving height`() {
         val input = listOf(AnchorPoint(-10.2, 64.25, 46.1), AnchorPoint(71.9, 80.0, 42.0))
         val points = SpawnPoints().replace(PointKind.BANDIT, input).replace(PointKind.ONI, input)
+            .replace(PointKind.BEAR, listOf(AnchorPoint(-10.2, 64.25, -46.1), AnchorPoint(31.9, 80.0, -42.0)))
         val expected = setOf(AnchorPoint(-10.5, 64.25, 46.5), AnchorPoint(71.5, 80.0, 42.5))
+        val bears = setOf(AnchorPoint(-10.5, 64.25, -46.5), AnchorPoint(31.5, 80.0, -41.5))
         val random = Random(923)
         for (type in EnemyType.entries) {
             val valid = points.valid(type, sampleAnchors())
-            assertEquals(expected, List(100) { valid.drawSpawn(random) }.toSet())
+            val drawn = List(100) { valid.drawSpawn(random) }.toSet()
+            assertEquals(if (type == EnemyType.WINTER_BEAR) bears else expected, drawn)
         }
+    }
+
+    @Test
+    fun `冬熊の登録地点は裏山だけを許し拠点と安全半径を除外して保存する`() {
+        val map = sampleAnchors()
+        val mountain = AnchorPoint(0.5, 65.0, -50.5, 90f)
+        val outside = AnchorPoint(60.5, 65.0, 0.5)
+        val points = SpawnPoints().replace(PointKind.BEAR, listOf(mountain, outside))
+        val yaml = YamlConfiguration()
+        points.save(yaml)
+        val loaded = SpawnPoints.read(YamlConfiguration().apply { loadFromString(yaml.saveToString()) })
+        assertEquals(points, loaded)
+        assertEquals(listOf(mountain), loaded.valid(EnemyType.WINTER_BEAR, map))
+        assertTrue(loaded.copy(radius = 60.0).valid(EnemyType.WINTER_BEAR, map).isEmpty())
+        val overlap = map.copy(zones = map.zones + (ZoneId.BASE_TOWN to map.zones.getValue(ZoneId.MOUNTAIN)))
+        assertTrue(loaded.valid(EnemyType.WINTER_BEAR, overlap).isEmpty())
+        val cave = map.copy(zones = map.zones + (ZoneId.CAVE to map.zones.getValue(ZoneId.MOUNTAIN)))
+        assertTrue(loaded.valid(EnemyType.WINTER_BEAR, cave).isEmpty())
+        val here = Location(null, mountain.x, mountain.y, mountain.z)
+        assertTrue(map.bearTerritory(here, ZoneId.MOUNTAIN))
+        assertFalse(map.bearTerritory(here, ZoneId.CAVE))
+        assertFalse(overlap.bearTerritory(here, ZoneId.MOUNTAIN))
+        assertTrue(SpawnPoints.read(YamlConfiguration()).bears.isEmpty())
+        val warnings = mutableListOf<String>()
+        yaml.set("enemy-spawns.bear_spawn", listOf("bad", mapOf("x" to 1), MapConfigCodec.anchorToMap(mountain)))
+        assertEquals(listOf(mountain), SpawnPoints.read(yaml) { warnings.add(it) }.bears)
+        assertEquals(2, warnings.size)
     }
 
     @Test

@@ -23,7 +23,8 @@ internal data class PlayerContribution(
     val cookingActions: Int = 0,
     val rescues: Int = 0,
     val repairMaterials: Int = 0,
-    val bossDamage: Double = 0.0
+    val bossDamage: Double = 0.0,
+    val bearKills: Int = 0
 ) {
     fun score(title: ContributionTitle): Double = when (title) {
         ContributionTitle.MOCHI -> (mochiCriticals + bossCancels).toDouble()
@@ -103,7 +104,8 @@ internal class SessionResultSnapshot(
     val autoRepairs: Int,
     val repairMaterials: Int,
     val gateResult: String?,
-    players: Collection<PlayerContribution>
+    players: Collection<PlayerContribution>,
+    val bears: Int = 0
 ) {
     val players: List<PlayerContribution> = java.util.List.copyOf(players)
     val hearthRatio = if (hearthMaxHp > 0) (hearthHp / hearthMaxHp).coerceIn(0.0, 1.0) else 0.0
@@ -160,7 +162,7 @@ internal class SessionStatsTracker(private val nanoTime: () -> Long = System::na
                 id, outcome, ((nanoTime() - startedAt) / 1_000_000_000L).coerceAtLeast(0),
                 preset, entry, hp, maxHp, kills[EnemyType.BANDIT] ?: 0, kills[EnemyType.ONI_MINION] ?: 0,
                 kills[EnemyType.SNOW_ONI] ?: 0, criticals, cancels, nabe, mochi, rescues,
-                repairs, materials, gate, players.values
+                repairs, materials, gate, players.values, kills[EnemyType.WINTER_BEAR] ?: 0
             )
         }
         latest = snapshot
@@ -168,9 +170,10 @@ internal class SessionStatsTracker(private val nanoTime: () -> Long = System::na
         return snapshot
     }
 
-    fun enemyDefeated(sessionId: String?, type: EnemyType) {
+    fun enemyDefeated(sessionId: String?, type: EnemyType, killer: UUID? = null) {
         val current = match?.takeIf { it.id == sessionId } ?: return
         current.kills.merge(type, 1, Int::plus)
+        if (type == EnemyType.WINTER_BEAR) current.credit(killer) { it.copy(bearKills = it.bearKills + 1) }
     }
 
     fun mochiCritical(sessionId: String?, player: UUID?, cancelled: Boolean) {

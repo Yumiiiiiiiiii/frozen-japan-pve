@@ -1,6 +1,7 @@
 package jp.contest.winter.world
 
 import jp.contest.winter.api.ItemId
+import jp.contest.winter.api.ItemCategory
 import jp.contest.winter.api.TimePreset
 import org.bukkit.Material
 import org.bukkit.configuration.ConfigurationSection
@@ -32,6 +33,8 @@ enum class HearthCostCategory(
         SCRAP -> itemId == ItemId.SCRAP ||
             (itemId == null && (material == Material.IRON_NUGGET || material == Material.IRON_INGOT))
         DROP_RESOURCE -> itemId == ItemId.SNOW_VEGETABLE ||
+            itemId == ItemId.RIVER_FISH || itemId == ItemId.RICE ||
+            itemId == ItemId.WILD_MUSHROOM || itemId == ItemId.BEAR_MEAT ||
             itemId == ItemId.FRESH_MOCHI ||
             itemId == ItemId.REPAIR_KIT
         WARM_FOOD -> isYaminabe || isWarmFoodItem(itemId)
@@ -43,14 +46,7 @@ enum class HearthCostCategory(
 
         fun fromKey(raw: String?): HearthCostCategory? = raw?.trim()?.lowercase()?.let(byKey::get)
 
-        fun isWarmFoodItem(itemId: ItemId?): Boolean = when (itemId) {
-            ItemId.ROASTED_SWEET_POTATO,
-            ItemId.TONJIRU,
-            ItemId.ODEN,
-            ItemId.AMAZAKE,
-            ItemId.SUPREME_NABE -> true
-            else -> false
-        }
+        fun isWarmFoodItem(itemId: ItemId?): Boolean = itemId?.category == ItemCategory.FOOD
 
         /**
          * 次レベルに必要なカテゴリ群から、手持ちアイテムに一致するカテゴリを解決する。

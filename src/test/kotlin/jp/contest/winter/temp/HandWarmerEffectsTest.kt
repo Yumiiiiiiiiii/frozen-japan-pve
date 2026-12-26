@@ -1,12 +1,26 @@
 package jp.contest.winter.temp
 
 import jp.contest.winter.api.ItemId
+import jp.contest.winter.skill.NabeIngredients
 import jp.contest.winter.world.HearthWeaponGuard
 import org.junit.jupiter.api.Assertions.*
 import org.junit.jupiter.api.Test
 import java.util.UUID
 
 class HandWarmerEffectsTest {
+    @Test
+    fun `洞窟素材とカイロはバニラ利用を防ぎ行動不能中はカイロを使えない`() {
+        for (item in listOf(ItemId.HAND_WARMER, ItemId.YUNOHANA, ItemId.BINCHOTAN)) {
+            assertTrue(NabeIngredients.protectsVanillaUse(item))
+            assertFalse(NabeIngredients.accepts(item))
+        }
+        assertTrue(HandWarmerEffects.canActivate(false, false, false, false))
+        assertFalse(HandWarmerEffects.canActivate(true, false, false, false))
+        assertFalse(HandWarmerEffects.canActivate(false, true, false, false))
+        assertFalse(HandWarmerEffects.canActivate(false, false, true, false))
+        assertFalse(HandWarmerEffects.canActivate(false, false, false, true))
+    }
+
     @Test
     fun resistanceStacksWithFoodAndRefreshExpiresAtSixtySeconds() {
         val effects = HandWarmerEffects()

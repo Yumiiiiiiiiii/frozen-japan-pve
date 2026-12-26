@@ -115,7 +115,8 @@ object MapConfigCodec {
         garageAnchor: AnchorPoint? = null,
         mochiUsuAnchor: AnchorPoint? = null,
         hearthRegion: HearthRegion? = null,
-        mochiUsus: List<AnchorPoint> = listOfNotNull(mochiUsuAnchor)
+        mochiUsus: List<AnchorPoint> = listOfNotNull(mochiUsuAnchor),
+        shrineBoxes: List<AnchorPoint> = emptyList()
     ) {
         yaml.set("worlds", null)
         SeasonStage.entries.forEach { stage ->
@@ -145,6 +146,7 @@ object MapConfigCodec {
         yaml.set("stations.nabe", null)
         yaml.set("stations.nabe-stations", null)
         yaml.set("stations.mochi-usus", mochiUsus.map(::anchorToMap))
+        yaml.set("stations.shrine-boxes", shrineBoxes.map(::anchorToMap))
         if (hearthRegion != null) {
             yaml.set("hearth-region.pos1.x", hearthRegion.minX)
             yaml.set("hearth-region.pos1.y", hearthRegion.minY)
@@ -191,6 +193,35 @@ object MapConfigCodec {
     }
 
     fun readMochiUsuAnchor(yaml: YamlConfiguration) = readStations(yaml, "mochi_usu", "mochi-usus").firstOrNull()
+
+    fun readShrineBoxes(yaml: YamlConfiguration, warn: (String) -> Unit = {}): List<AnchorPoint> {
+        val key = "stations.shrine-boxes"
+        if (!yaml.contains(key)) return emptyList()
+        val entries = yaml.getList(key) ?: run {
+            warn("$key は座標の一覧を指定してください")
+            return emptyList()
+        }
+        val occupied = mutableSetOf<BlockPos>()
+        return entries.mapIndexedNotNull { index, entry ->
+            val row = entry as? Map<*, *>
+            fun coordinate(name: String, limit: Double, default: Double? = null): Double? {
+                val value = row?.get(name)
+                return if (value == null && row?.containsKey(name) == false) default
+                else (value as? Number)?.toDouble()?.takeIf { it.isFinite() && it in -limit..limit }
+            }
+            val x = coordinate("x", 30_000_000.0)
+            val y = coordinate("y", 30_000_000.0)
+            val z = coordinate("z", 30_000_000.0)
+            val yaw = coordinate("yaw", 360.0, 0.0)
+            val pitch = coordinate("pitch", 90.0, 0.0)
+            val point = if (x == null || y == null || z == null || yaw == null || pitch == null) null
+            else AnchorPoint(x, y, z, yaw.toFloat(), pitch.toFloat())
+            if (point != null && occupied.add(point.toBlockPos())) point else {
+                warn("$key[${index + 1}] の座標が不正か重複しているため除外しました")
+                null
+            }
+        }
+    }
 
     fun readStations(yaml: YamlConfiguration, single: String, plural: String): List<AnchorPoint> {
         val legacy = (yaml.getConfigurationSection("stations.$single") ?: yaml.getConfigurationSection(single))

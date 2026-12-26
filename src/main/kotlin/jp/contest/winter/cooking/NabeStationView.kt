@@ -50,7 +50,9 @@ class NabeStationView(
     private var lastRenderedKey: String = ""
     private var lastIngredientSignature: String = ""
 
-    fun spawn(world: World, sessionId: String, state: NabeState) {
+    internal fun ownsInteraction(id: UUID): Boolean = interactionId == id
+
+    fun spawn(world: World, sessionId: String, state: NabeState, prediction: String = "") {
         despawn()
         val baseLoc = anchor.toLocation(world)
         baseLoc.chunk.load(true)
@@ -99,20 +101,21 @@ class NabeStationView(
         interactionId = interaction.uniqueId
 
         val textLoc = baseLoc.clone().add(0.0, NabeLayout.TEXT_OFFSET_Y, 0.0)
-        val initialComponent = buildPlateComponent(state)
+        val initialComponent = buildPlateComponent(state, prediction)
         val textDisplay = world.spawn(textLoc, TextDisplay::class.java) { display ->
             display.text(initialComponent)
             display.backgroundColor = Color.fromARGB(0, 0, 0, 0)
             display.billboard = Display.Billboard.VERTICAL
             display.viewRange = NabeLayout.TEXT_VIEW_RANGE
             display.isShadowed = true
+            display.brightness = Display.Brightness(15, 15)
             display.isPersistent = false
             display.persistentDataContainer.set(PdcKeys.SESSION_ID, PersistentDataType.STRING, sessionId)
         }
         textDisplayId = textDisplay.uniqueId
         textDisplayRef = textDisplay
 
-        lastRenderedKey = state.renderDirtyKey()
+        lastRenderedKey = state.renderDirtyKey(prediction)
         lastIngredientSignature = ""
         syncIngredientDisplays(world, sessionId, state.ingredients)
     }
@@ -139,6 +142,7 @@ class NabeStationView(
                     Vector3f(NabeLayout.ITEM_SCALE, NabeLayout.ITEM_SCALE, NabeLayout.ITEM_SCALE),
                     Quaternionf()
                 )
+                entity.brightness = Display.Brightness(15, 15)
                 entity.interpolationDelay = 0
                 entity.interpolationDuration = 5
                 entity.isPersistent = false
@@ -166,23 +170,18 @@ class NabeStationView(
         }
     }
 
-    fun updateStatusIfDirty(state: NabeState) {
-        val key = state.renderDirtyKey()
+    fun updateStatusIfDirty(state: NabeState, prediction: String = "") {
+        val key = state.renderDirtyKey(prediction)
         if (key == lastRenderedKey) return
         val display = textDisplayRef?.takeIf { it.isValid }
             ?: textDisplayId?.let { Bukkit.getEntity(it) as? TextDisplay }
             ?: return
         textDisplayRef = display
         lastRenderedKey = key
-        display.text(buildPlateComponent(state))
+        display.text(buildPlateComponent(state, prediction))
     }
 
-    private fun buildPlateComponent(state: NabeState): Component {
-        val slotText = (0 until NabeState.MAX_SLOTS).joinToString(" ") { idx ->
-            val item = state.ingredients.getOrNull(idx)
-            if (item != null) "<green>●</green>" else "<dark_gray>○</dark_gray>"
-        }
-
+    private fun buildPlateComponent(state: NabeState, prediction: String): Component {
         val headerLine = if (state.stirWindowActive) {
             mm.deserialize("<gold><bold>[! 今混ぜろ！]</bold></gold>\n")
         } else if (state.completed) {
@@ -198,20 +197,24 @@ class NabeStationView(
                 mm.deserialize("<gold>$dishName</gold>$tier")
             }
             state.ingredients.isEmpty() -> {
-                mm.deserialize("<gray>食材を入れて調理開始</gray>")
+                mm.deserialize("<gray>食材を入れて調理</gray>\n<aqua>空手右クリック：レシピ帳</aqua>")
             }
             else -> {
                 val pct = (state.progress * 100.0).roundToInt().coerceIn(0, 100)
                 Component.empty()
                     .append(Component.text("煮込み中 ${pct}% ", NamedTextColor.WHITE))
                     .append(UiGlyphs.barNabe(state.progress))
+                    .append(Component.newline())
+                    .append(Component.text(prediction, NamedTextColor.YELLOW))
             }
         }
 
         return Component.empty()
             .append(mm.deserialize("<gold><bold>【調理大鍋】</bold></gold>\n"))
             .append(headerLine)
-            .append(mm.deserialize("<gray>具材:</gray> $slotText\n"))
+            .append(Component.text(NabeRecipeLogic.ingredientLines(state.ingredients),
+                if (state.ingredients.isEmpty()) NamedTextColor.GRAY else NamedTextColor.WHITE))
+            .append(Component.newline())
             .append(statusLine)
     }
 

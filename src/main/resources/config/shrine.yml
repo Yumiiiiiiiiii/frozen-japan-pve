@@ -1,0 +1,60 @@
+# 賽銭箱の抽選設定。各項目を省略すると標準設定を使います。
+# /winter debug shrine reload で再読込できます。
+# 回転時間（1～30秒）。結果の表示などで、抽選全体はこれより約6秒長くなります。
+spin-seconds: 3.2
+player-cooldown-seconds: 3
+
+# item は ItemId の名前か minecraft: から始まるバニラアイテムキーです。
+# amount は必要個数、luck は運気（0～3）です。同じアイテムは一度だけ登録してください。
+offerings:
+  - {item: OLD_COIN, amount: 1, luck: 1.0}
+  - {item: SCRAP, amount: 3, luck: 0}
+  - {item: FIREWOOD, amount: 4, luck: 0}
+  - {item: FRESH_MOCHI, amount: 4, luck: 0.5}
+  - {item: "minecraft:gold_ingot", amount: 1, luck: 1.5}
+  - {item: KUMA_NABE, amount: 1, luck: 2.5} # 山の神の好物
+  - {item: SUPREME_NABE, amount: 1, luck: 3.0}
+
+# id を prizes のキーにも使います。色は色名または「#ffaa00」の形式です。
+# 最終的な重みは weight × luck-factor^luck です。
+fortunes:
+  - {id: daikichi, name: 大吉, colour: gold, weight: 4, luck-factor: 2.35}
+  - {id: chukichi, name: 中吉, colour: yellow, weight: 16, luck-factor: 1.55}
+  - {id: shokichi, name: 小吉, colour: green, weight: 35, luck-factor: 1.05}
+  - {id: suekichi, name: 末吉, colour: aqua, weight: 30, luck-factor: 0.8}
+  - {id: kyo, name: 凶, colour: red, weight: 15, luck-factor: 0.65}
+
+# 同じ運勢の中から weight の比率で景品を選びます。
+# item: item, amount（1～64）
+# buff / team_warmth: bonus-c（耐寒の加算値）, seconds（持続秒数）
+# hearth_heal: amount（大囲炉裏の回復HP）
+# skill_exp: skill（cooking / tech）, amount（経験値）
+# bear: 追加設定なし。熊を呼べないときは雪が落ちます。
+# snowfall: loss（体温低下量、省略時は5）。体温35以下からは下げません。
+prizes:
+  daikichi:
+    - {type: item, item: OMAMORI, amount: 1, weight: 24}
+    - {type: item, item: FUKUBUKURO, amount: 2, weight: 20}
+    - {type: item, item: ZUNDA_MOCHI, amount: 16, weight: 22}
+    - {type: item, item: WINTER_COAT_T2, amount: 1, weight: 14}
+    - {type: hearth_heal, amount: 30, weight: 20}
+  chukichi:
+    - {type: item, item: FUKUBUKURO, amount: 1, weight: 20}
+    - {type: item, item: OMAMORI, amount: 1, weight: 5}
+    - {type: item, item: ROASTED_MOCHI, amount: 8, weight: 30}
+    - {type: item, item: SCRAP, amount: 6, weight: 20}
+    - {type: team_warmth, bonus-c: 4, seconds: 45, weight: 25}
+  shokichi:
+    - {type: item, item: RICE, amount: 3, weight: 20}
+    - {type: item, item: RIVER_FISH, amount: 2, weight: 20}
+    - {type: item, item: WILD_MUSHROOM, amount: 3, weight: 20}
+    - {type: item, item: AMAZAKE, amount: 1, weight: 20}
+    - {type: item, item: ROASTED_BEANS, amount: 36, weight: 20}
+  suekichi:
+    - {type: item, item: SNOW_VEGETABLE, amount: 2, weight: 25}
+    - {type: item, item: FIREWOOD, amount: 2, weight: 25}
+    - {type: item, item: OLD_COIN, amount: 1, weight: 25}
+    - {type: skill_exp, skill: cooking, amount: 30, weight: 25}
+  kyo:
+    - {type: snowfall, loss: 5, weight: 85}
+    - {type: bear, weight: 15}

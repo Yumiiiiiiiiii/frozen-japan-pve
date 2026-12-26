@@ -15,6 +15,10 @@ enum class NabeTickEvent {
     COMPLETED
 }
 
+internal data class NabeDish(val recipe: ExtendedRecipeEntry?, val qualityTier: Int) {
+    val expReward get() = recipe?.expReward ?: 15
+}
+
 /**
  * 鍋ステーションのメモリ上状態モデル（4ワールド切替と完全分離・単体テスト対象）。
  */
@@ -52,15 +56,16 @@ class NabeState(val stationId: String) {
     var completed: Boolean = false
         private set
 
-    var completedRecipeId: String? = null
-        private set
+    private var completedDish: NabeDish? = null
 
-    var completedItemId: ItemId? = null
-        private set
+    val completedRecipeId get() = completedDish?.recipe?.entry?.id
+    val completedItemId get() = completedDish?.recipe?.entry?.resultItem
 
-    fun addIngredient(itemId: ItemId): Boolean {
-        if (completed || ingredients.size >= MAX_SLOTS) return false
-        ingredients.add(itemId)
+    fun addIngredient(itemId: ItemId): Boolean = addIngredients(listOf(itemId))
+
+    internal fun addIngredients(items: List<ItemId>): Boolean {
+        if (completed || items.isEmpty() || items.size > MAX_SLOTS - ingredients.size) return false
+        ingredients.addAll(items)
         return true
     }
 
@@ -131,9 +136,13 @@ class NabeState(val stationId: String) {
         stirWindowActive = false
         stirWindowRemainingTicks = 0L
         progress = 1.0
-        val matched = recipeResolver(ingredients.toList())
-        completedRecipeId = matched?.entry?.id
-        completedItemId = matched?.entry?.resultItem
+        completedDish = NabeDish(recipeResolver(ingredients.toList()), qualityTier)
+    }
+
+    internal fun takeDish(): NabeDish? {
+        val dish = completedDish ?: return null
+        reset()
+        return dish
     }
 
     fun reset() {
@@ -145,14 +154,13 @@ class NabeState(val stationId: String) {
         qualityTier = 1
         stirSuccessCount = 0
         completed = false
-        completedRecipeId = null
-        completedItemId = null
+        completedDish = null
     }
 
-    fun renderDirtyKey(): String {
+    fun renderDirtyKey(prediction: String = ""): String {
         val pct = (progress * 100.0).roundToInt().coerceIn(0, 100)
         val barStep = (progress * 10.0).roundToInt().coerceIn(0, 10)
         val slots = ingredients.joinToString(",") { it.key }
-        return "$slots|$pct|$barStep|$stirWindowActive|$completed|${completedItemId?.key ?: "yaminabe"}|$qualityTier"
+        return "$slots|$pct|$barStep|$stirWindowActive|$completed|${completedItemId?.key ?: "yaminabe"}|$qualityTier|$prediction"
     }
 }

@@ -32,6 +32,8 @@ internal data class EnemyStats(
 }
 
 internal enum class EnemyProfile(val key: String, val defaults: EnemyStats) {
+    WINTER_BEAR("winter_bear", EnemyStats(70.0, 0.25, 6.0, 0.0,
+        kotlin.math.sqrt(0.67 / 43.0), kotlin.math.sqrt(5.0 / 43.0), 0.80, 1.0)),
     BANDIT("winter_bandit", EnemyStats(28.0, 0.25, 5.5, 5.5, 0.31, 0.43, 0.0, 1.0)),
     BANDIT_FIREWOOD("winter_bandit_firewood", EnemyStats(34.0, 0.25, 6.0, 6.0, 0.29, 0.40, 0.12, 1.0)),
     BANDIT_FOOD("winter_bandit_food", EnemyStats(24.0, 0.25, 5.0, 5.0, 0.33, 0.45, 0.0, 1.0)),
@@ -45,6 +47,7 @@ internal enum class EnemyProfile(val key: String, val defaults: EnemyStats) {
                 BANDIT_FOOD.key -> BANDIT_FOOD
                 else -> BANDIT
             }
+            EnemyType.WINTER_BEAR -> WINTER_BEAR
             EnemyType.ONI_MINION -> ONI_MINION
             EnemyType.SNOW_ONI -> SNOW_ONI
         }

@@ -148,6 +148,9 @@ class AllySummonLogicTest {
         assertEquals(closestToHearthAwake.entityId, chosen?.entityId)
 
         assertNull(AllySummonLogic.selectSnowmanTarget(listOf(closestToHearthSleeping, outOfRange)))
+        val bear = closestToHearthAwake.copy(type = EnemyType.WINTER_BEAR, distanceSqToHearth = 0.0)
+        assertNull(AllySummonLogic.selectSnowmanTarget(listOf(bear)))
+        assertEquals(farFromHearth, AllySummonLogic.selectSnowmanTarget(listOf(bear, farFromHearth)))
     }
 
     @Test

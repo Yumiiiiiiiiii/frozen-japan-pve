@@ -86,6 +86,18 @@ object ItemFactory {
             ItemId.RESCUE_DOG_WHISTLE -> "<gold><bold>"
             ItemId.SNOW_VEHICLE -> "<aqua><bold>"
             ItemId.STARTER_WINTER_BLADE -> "<aqua><bold>"
+            ItemId.RIVER_FISH -> "<aqua>"
+            ItemId.RICE -> "<white>"
+            ItemId.WILD_MUSHROOM -> "<green>"
+            ItemId.BEAR_MEAT -> "<red>"
+            ItemId.OLD_COIN -> "<gold>"
+            ItemId.NANAKUSA_GAYU, ItemId.YAMA_ONIGIRI -> "<green>"
+            ItemId.GRILLED_FISH, ItemId.KINOKO_JIRU -> "<yellow>"
+            ItemId.OZONI, ItemId.ISHIKARI_NABE, ItemId.KUMA_KUSHI -> "<gold>"
+            ItemId.KUMA_NABE -> "<red>"
+            ItemId.YOSENABE -> "<gold><bold>"
+            ItemId.OMAMORI -> "<light_purple><bold>"
+            ItemId.FUKUBUKURO -> "<red><bold>"
         }
 
         val closeTag = if (nameColor.contains("<bold>")) "</bold></${nameColor.substringAfter('<').substringBefore('>')}>" else "</${nameColor.substringAfter('<').substringBefore('>')}>"
@@ -99,7 +111,27 @@ object ItemFactory {
 
         ItemLooks.apply(stack, itemId.key)
 
+        if (itemId.category == jp.contest.winter.api.ItemCategory.FOOD) {
+            stack.unsetData(DataComponentTypes.USE_REMAINDER)
+        }
+        FoodEffects[itemId]?.let { effect ->
+            stack.setData(
+                DataComponentTypes.FOOD,
+                FoodProperties.food().nutrition(effect.nutrition).saturation(0.8f).canAlwaysEat(true).build()
+            )
+            stack.setData(
+                DataComponentTypes.CONSUMABLE,
+                Consumable.consumable().consumeSeconds(effect.consumeSeconds)
+                    .animation(if (itemId == ItemId.KINOKO_JIRU) ItemUseAnimation.DRINK else ItemUseAnimation.EAT)
+                    .build()
+            )
+        }
+
         when (itemId) {
+            ItemId.RIVER_FISH, ItemId.BEAR_MEAT -> {
+                stack.unsetData(DataComponentTypes.FOOD)
+                stack.unsetData(DataComponentTypes.CONSUMABLE)
+            }
             ItemId.ROASTED_SWEET_POTATO -> {
                 stack.setData(
                     DataComponentTypes.FOOD,
@@ -246,6 +278,7 @@ object ItemFactory {
         val safeTier = qualityTier.coerceIn(1, 3)
         val stack = ItemStack.of(Material.SUSPICIOUS_STEW)
         stack.amount = amount.coerceIn(1, 64)
+        stack.unsetData(DataComponentTypes.USE_REMAINDER)
         ItemLooks.apply(stack, "yaminabe")
         stack.setData(
             DataComponentTypes.CUSTOM_NAME,
@@ -308,6 +341,23 @@ object ItemFactory {
             ItemId.SNOW_VEGETABLE -> listOf(
                 "<gray>雪の下で育った甘い冬野菜</gray>",
                 "<gray>大鍋に入れて料理に使える</gray>"
+            )
+            ItemId.RIVER_FISH -> listOf("<gray>大鍋の食材。野盗の討伐や福袋で入手</gray>")
+            ItemId.RICE -> listOf("<gray>大鍋の食材。野盗の討伐や福袋で入手</gray>")
+            ItemId.WILD_MUSHROOM -> listOf("<gray>大鍋の食材。裏山での原木採取や福袋で入手</gray>")
+            ItemId.BEAR_MEAT -> listOf("<gray>大鍋の食材。裏山の熊の討伐や福袋で入手</gray>")
+            ItemId.OLD_COIN -> listOf("<gold>神社のお賽銭に使える</gold>", "<gray>野盗の討伐や福袋で入手</gray>")
+            ItemId.NANAKUSA_GAYU, ItemId.GRILLED_FISH, ItemId.KINOKO_JIRU,
+            ItemId.YAMA_ONIGIRI, ItemId.OZONI, ItemId.ISHIKARI_NABE,
+            ItemId.KUMA_KUSHI, ItemId.KUMA_NABE, ItemId.YOSENABE -> checkNotNull(FoodEffects[itemId]).lore()
+            ItemId.OMAMORI -> listOf(
+                "<light_purple>所持中、寒さで氷漬けになるのを一度だけ防ぐ</light_purple>",
+                "<aqua>体温が45に回復し、しばらく耐寒が上がる</aqua>",
+                "<gray>神社のお賽銭で入手</gray>"
+            )
+            ItemId.FUKUBUKURO -> listOf(
+                "<red>右クリックで開け、食材・料理・弾薬・古銭から景品を3回抽選</red>",
+                "<gray>神社のお賽銭で入手</gray>"
             )
             ItemId.ROASTED_SWEET_POTATO -> listOf(
                 "<gray>オフハンド所持: 耐寒 +5℃</gray>",
@@ -411,7 +461,13 @@ object ItemFactory {
             )
         }
         return if (qualityTier > 1 && itemId.category == jp.contest.winter.api.ItemCategory.FOOD) {
-            base + "<gold>★ 品質ランク ${qualityTier}（効果時間・回復量UP）</gold>"
+            val effect = FoodEffects[itemId]
+            val bonus = when {
+                effect == null -> "効果時間・回復量UP"
+                effect.healing > 0.0 -> "効果時間・体力回復量UP"
+                else -> "効果時間UP"
+            }
+            base + "<gold>★ 品質ランク ${qualityTier}（${bonus}）</gold>"
         } else {
             base
         }

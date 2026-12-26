@@ -64,7 +64,7 @@ object KotatsuTrapLogic {
 
     fun isAttractableEnemy(type: EnemyType): Boolean = when (type) {
         EnemyType.BANDIT, EnemyType.ONI_MINION -> true
-        EnemyType.SNOW_ONI -> false
+        EnemyType.SNOW_ONI, EnemyType.WINTER_BEAR -> false
     }
 
     fun isSnowOniSmashRange(type: EnemyType, distance: Double): Boolean =

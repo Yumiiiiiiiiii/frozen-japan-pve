@@ -10,6 +10,8 @@ auto-deploy-models: true
 item-props: true
 
 enemy-bindings:
+  WINTER_BEAR:
+    model-id: winter_bear
   BANDIT:
     variants:
       - model-id: winter_bandit
@@ -202,7 +204,7 @@ enemies:
       recover: recover
       defeat: defeat
 
-  # AGENTS.md §5 により冬熊の通常湧きは廃止。デバッグ・将来の拡張用に登録のみ維持。
+  # 裏山の冬熊。咆哮中に口を狙える。
   winter_bear:
     model-id: winter_bear
     mouth-bone: mouth_center
@@ -215,6 +217,10 @@ enemies:
       run: run
       roar: roar
       stand_up: stand_up
+      search_food: search_food
+      stumble: stumble
+      zunda_stuck: zunda_stuck
+      attack_left: attack_left
       attack: attack_left
       attack_right: attack_right
       attack_both: attack_both

@@ -50,3 +50,32 @@ snow-oni:
   jump-max-target-distance: 28.0
   jump-land-damage: 11.0
   jump-land-radius: 5.5
+
+# 冬熊は裏山の bear_spawn にのみ自然出現。基本能力・巡回と追跡の速度は enemies.yml の winter_bear を参照。
+winter-bear:
+  both-damage: 9.0
+  charge-damage: 8.0
+  # 帰巣と突進はブロック毎秒。
+  return-speed: 2.0
+  charge-speed: 9.0
+  roam-radius: 10.0
+  notice-range: 14.0
+  swipe-range: 2.8
+  both-range: 3.6
+  charge-min: 6.0
+  charge-max: 14.0
+  charge-radius: 1.6
+  # 構え22tickの後に直進する時間の上限。毎秒9なら2tickで0.9、36tick以内に最大16ブロック。
+  charge-ticks: 36
+  charge-cooldown-ticks: 160
+  # 通常のひるみ開始から再度ひるまない期間（0～600tick）。0で制限とバニラの押し戻し軽減を解除。
+  hurt-cooldown-ticks: 60
+  leash-range: 32.0
+  leash-ticks: 60
+  max-concurrent: 2
+  first-seconds: 20
+  check-seconds: 5
+  respawn-seconds: 90
+  spawn-min: 18.0
+  spawn-max: 70.0
+  stages: [SHIWASU, SHOGATSU]

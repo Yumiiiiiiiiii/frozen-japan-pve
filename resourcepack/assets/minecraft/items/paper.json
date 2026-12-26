@@ -4,6 +4,13 @@
     "property": "minecraft:custom_model_data",
     "cases": [
       {
+        "when": "winter:omamori",
+        "model": {
+          "type": "minecraft:model",
+          "model": "winter:item/omamori"
+        }
+      },
+      {
         "when": "winter:hand_warmer",
         "model": {
           "type": "minecraft:model",

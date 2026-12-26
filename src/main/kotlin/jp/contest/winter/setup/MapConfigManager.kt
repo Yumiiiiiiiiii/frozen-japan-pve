@@ -39,7 +39,7 @@ class MapConfigManager(private val plugin: JavaPlugin) {
     var currentConfig: GameConfig = GameConfig.load(plugin)
         private set
 
-    var spawns = SpawnPoints.read(YamlConfiguration.loadConfiguration(anchorsFile()))
+    var spawns = SpawnPoints.read(YamlConfiguration.loadConfiguration(anchorsFile()), plugin.logger::warning)
         private set
 
     var dashboardAnchor: AnchorPoint? = null
@@ -50,6 +50,8 @@ class MapConfigManager(private val plugin: JavaPlugin) {
 
     val mochiUsuAnchor get() = mochiUsus.firstOrNull()
     var mochiUsus = emptyList<AnchorPoint>()
+        private set
+    var shrineBoxes = emptyList<AnchorPoint>()
         private set
     var logRespawnSeconds = 25
         private set
@@ -101,6 +103,7 @@ class MapConfigManager(private val plugin: JavaPlugin) {
             dashboardAnchor = MapConfigCodec.readDashboardAnchor(yaml)
             garageAnchor = MapConfigCodec.readGarageAnchor(yaml)
             mochiUsus = MapConfigCodec.readStations(yaml, "mochi_usu", "mochi-usus")
+            shrineBoxes = MapConfigCodec.readShrineBoxes(yaml, plugin.logger::warning)
             logRespawnSeconds = yaml.getInt("harvest.log-respawn-seconds", 25).coerceAtLeast(1)
             val extra = MapConfigCodec.readStations(yaml, "nabe", "nabe-stations").map {
                 StationAnchor("nabe_${UUID.randomUUID()}", StationType.NABE_POT, it)
@@ -143,7 +146,8 @@ class MapConfigManager(private val plugin: JavaPlugin) {
             forceLoadChunkRadius,
             garageAnchor,
             hearthRegion = explicitHearthRegion,
-            mochiUsus = mochiUsus
+            mochiUsus = mochiUsus,
+            shrineBoxes = shrineBoxes
         )
         spawns.save(yaml)
         yaml.save(file)
@@ -327,10 +331,24 @@ class MapConfigManager(private val plugin: JavaPlugin) {
             anchors.copy(futons = list)
         }
 
-    fun points(kind: PointKind) = spawns.points(kind, currentConfig.mapAnchors, mochiUsus)
+    internal fun spawnExclusion(kind: PointKind, point: AnchorPoint, world: World?): String? {
+        val bear = kind == PointKind.BEAR
+        if (bear && world != null && caveArea?.contains(point.toLocation(world)) == true) return "洞窟内NG"
+        return spawns.exclusion(point, currentConfig.mapAnchors, hearthRegion, bear)
+    }
+
+    fun points(kind: PointKind) = spawns.points(kind, currentConfig.mapAnchors, mochiUsus, shrineBoxes)
+
+    fun placeShrineBox(point: AnchorPoint, world: World, replaceFirst: Boolean): Boolean {
+        val kept = if (replaceFirst) shrineBoxes.drop(1) else shrineBoxes
+        if ((points(PointKind.NABE) + mochiUsus + kept).any { it.toBlockPos() == point.toBlockPos() }) return false
+        shrineBoxes = if (replaceFirst) listOf(point) + kept else kept + point
+        updateAnchors(world) { it }
+        return true
+    }
 
     fun addCookingStation(kind: PointKind, point: AnchorPoint, world: World): Boolean {
-        if ((points(PointKind.NABE) + mochiUsus).any { it.toBlockPos() == point.toBlockPos() }) return false
+        if ((points(PointKind.NABE) + mochiUsus + shrineBoxes).any { it.toBlockPos() == point.toBlockPos() }) return false
         updateAnchors(world) {
             if (kind == PointKind.NABE) {
                 val pot = StationAnchor("nabe_${UUID.randomUUID()}", StationType.NABE_POT, point)
@@ -361,6 +379,9 @@ class MapConfigManager(private val plugin: JavaPlugin) {
             updateAnchors(world) { it.copy(nabePots = it.nabePots.removePoint(index)) }
         } else if (kind == PointKind.MOCHI_USU) {
             mochiUsus = mochiUsus.removePoint(index)
+            updateAnchors(world) { it }
+        } else if (kind == PointKind.SHRINE) {
+            shrineBoxes = shrineBoxes.removePoint(index)
             updateAnchors(world) { it }
         } else if (kind == PointKind.FUTON) {
             updateAnchors(world) { it.copy(futons = it.futons.removePoint(index)) }

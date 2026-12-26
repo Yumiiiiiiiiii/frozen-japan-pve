@@ -128,7 +128,6 @@ object CombatBalance {
     const val PROJECTILE_ONI_BOULDER: String = "oni_snow_boulder"
     val KEY_MOCHI_SHOOTER_TYPE: NamespacedKey = NamespacedKey(PdcKeys.NAMESPACE, "winter_mochi_shooter_type")
     val KEY_MOCHI_AMMO_TYPE: NamespacedKey = NamespacedKey(PdcKeys.NAMESPACE, "winter_mochi_ammo_type")
-    val KEY_ENEMY_DROP: NamespacedKey = NamespacedKey(PdcKeys.NAMESPACE, "winter_enemy_drop")
     val KEY_INTENTIONAL_BURN_UNTIL: NamespacedKey = NamespacedKey(PdcKeys.NAMESPACE, "winter_intentional_burn_until")
 }
 
@@ -190,7 +189,8 @@ data class CombatTuning(
     val snowOniJumpMinTargetDistance: Double = CombatBalance.SNOW_ONI_JUMP_MIN_TARGET_DISTANCE,
     val snowOniJumpMaxTargetDistance: Double = CombatBalance.SNOW_ONI_JUMP_MAX_TARGET_DISTANCE,
     val snowOniJumpLandDamage: Double = CombatBalance.SNOW_ONI_JUMP_LAND_DAMAGE,
-    val snowOniJumpLandRadius: Double = CombatBalance.SNOW_ONI_JUMP_LAND_RADIUS
+    val snowOniJumpLandRadius: Double = CombatBalance.SNOW_ONI_JUMP_LAND_RADIUS,
+    val bear: BearTuning = BearTuning()
 ) {
     companion object {
         const val RESOURCE_PATH = "config/combat.yml"
@@ -210,10 +210,10 @@ data class CombatTuning(
                 val stream = plugin.getResource(RESOURCE_PATH) ?: return DEFAULT
                 InputStreamReader(stream, StandardCharsets.UTF_8).use(YamlConfiguration::loadConfiguration)
             }
-            return fromYaml(yaml)
+            return fromYaml(yaml, plugin.logger::warning)
         }
 
-        fun fromYaml(yaml: YamlConfiguration): CombatTuning {
+        fun fromYaml(yaml: YamlConfiguration, warn: (String) -> Unit = {}): CombatTuning {
             val d = DEFAULT
             val b = yaml.getConfigurationSection("bandit")
             val m = yaml.getConfigurationSection("oni-minion")
@@ -228,6 +228,7 @@ data class CombatTuning(
                 ?: d.snowOniMouthOpenIntervalMaxTicks).coerceAtLeast(sMin)
 
             return CombatTuning(
+                bear = BearTuning.read(yaml, warn),
                 banditMeleeCooldownTicks = (b?.getLong("melee-cooldown-ticks", d.banditMeleeCooldownTicks)
                     ?: d.banditMeleeCooldownTicks).coerceAtLeast(0L),
                 banditBlockHitsToBreak = (b?.getInt("block-hits-to-break", d.banditBlockHitsToBreak)
@@ -436,6 +437,7 @@ object EnemyBlockBreakRules {
         baseTownZone: BoundingBox3i?,
         isPreRegisteredBarricade: Boolean = false
     ): Boolean {
+        if (enemyType == EnemyType.WINTER_BEAR) return false
         if (isPassable && material !in passableObstacles) return false
         if (isUnbreakableMaterial(material)) return false
         if (pos.y < enemyFeetY) return false
@@ -762,7 +764,8 @@ data class CombatStatusSnapshot(
     val minionCount: Int,
     val snowOniHp: Double?,
     val snowOniMaxHp: Double?,
-    val activeStretchingMochiCount: Int
+    val activeStretchingMochiCount: Int,
+    val bearCount: Int = 0
 )
 
 /**
@@ -771,7 +774,7 @@ data class CombatStatusSnapshot(
 object CombatLogic {
 
     /**
-     * セッション内の敵同士（BANDIT / SNOW_ONI / ONI_MINION）かどうかを判定する。
+     * セッション内の敵同士（冬熊を含む）かどうかを判定する。
      * 第3節での雪鬼・子分・野盗の実質共闘を保証するため true の場合はタゲ・ダメージを無効化する。
      */
     fun isFriendlyEnemyPair(attackerType: EnemyType?, victimType: EnemyType?): Boolean =
@@ -870,6 +873,9 @@ object CombatLogic {
         roastedCount = roastedCount,
         zundaCount = 0
     )
+
+    internal fun allowsMouthHeightFallback(type: EnemyType, hasMouthBone: Boolean): Boolean =
+        type != EnemyType.WINTER_BEAR || !hasMouthBone
 
     /**
      * 餅詰まりクリティカル（プレイヤー手動射撃・MOUTH_OPEN中・正面・頭部付近）を判定する。

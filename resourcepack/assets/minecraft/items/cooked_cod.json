@@ -1,0 +1,19 @@
+{
+  "model": {
+    "type": "minecraft:select",
+    "property": "minecraft:custom_model_data",
+    "cases": [
+      {
+        "when": "winter:grilled_fish",
+        "model": {
+          "type": "minecraft:model",
+          "model": "winter:item/grilled_fish"
+        }
+      }
+    ],
+    "fallback": {
+      "type": "minecraft:model",
+      "model": "minecraft:item/cooked_cod"
+    }
+  }
+}

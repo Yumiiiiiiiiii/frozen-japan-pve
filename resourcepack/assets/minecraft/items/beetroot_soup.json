@@ -9,6 +9,27 @@
           "type": "minecraft:model",
           "model": "winter:item/supreme_nabe"
         }
+      },
+      {
+        "when": "winter:ishikari_nabe",
+        "model": {
+          "type": "minecraft:model",
+          "model": "winter:item/ishikari_nabe"
+        }
+      },
+      {
+        "when": "winter:kuma_nabe",
+        "model": {
+          "type": "minecraft:model",
+          "model": "winter:item/kuma_nabe"
+        }
+      },
+      {
+        "when": "winter:yosenabe",
+        "model": {
+          "type": "minecraft:model",
+          "model": "winter:item/yosenabe"
+        }
       }
     ],
     "fallback": {
