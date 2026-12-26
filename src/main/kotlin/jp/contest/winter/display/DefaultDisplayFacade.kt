@@ -1146,6 +1146,17 @@ class DefaultDisplayFacade(
             }
         }
 
+        val nameplateIter = enemyNameplates.entries.iterator()
+        while (nameplateIter.hasNext()) {
+            val plate = nameplateIter.next().value
+            val taggedSession = plate.display.persistentDataContainer.get(PdcKeys.SESSION_ID, PersistentDataType.STRING)
+            if (sessionId == null || taggedSession == sessionId) {
+                plate.display.remove()
+                removed++
+                nameplateIter.remove()
+            }
+        }
+
         val cheekIter = mochiCheeks.entries.iterator()
         while (cheekIter.hasNext()) {
             val cheek = cheekIter.next().value

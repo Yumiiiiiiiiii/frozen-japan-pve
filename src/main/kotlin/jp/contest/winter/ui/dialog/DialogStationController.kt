@@ -316,6 +316,14 @@ class DialogStationController(
         }
 
         val session = sessionProvider()
+        if (session.phase == GamePhase.LOBBY) {
+            dialogService.openLobby(player)
+            return
+        }
+        if ((session.phase == GamePhase.CLEAR || session.phase == GamePhase.FAILED) && !session.springDisplay) {
+            dialogService.openLatestResult(player)
+            return
+        }
         if (session.phase == GamePhase.ACTIVE && player.uniqueId in session.getParticipants()) {
             when (mainCustomId) {
                 ItemId.BINCHOTAN -> {
@@ -417,7 +425,14 @@ class DialogStationController(
                 val isDashboardOnly = entity.persistentDataContainer.get(DASHBOARD_ONLY_KEY, PersistentDataType.BYTE) == 1.toByte()
                 if (isDashboardOnly) {
                     event.isCancelled = true
-                    dialogService.openBaseDashboard(player)
+                    val session = sessionProvider()
+                    if (session.phase == GamePhase.LOBBY) {
+                        dialogService.openLobby(player)
+                    } else if ((session.phase == GamePhase.CLEAR || session.phase == GamePhase.FAILED) && !session.springDisplay) {
+                        dialogService.openLatestResult(player)
+                    } else {
+                        dialogService.openBaseDashboard(player)
+                    }
                 }
             }
             StationType.GATE_THERMOMETER.name -> {

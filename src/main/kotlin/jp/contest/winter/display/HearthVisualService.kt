@@ -347,7 +347,7 @@ class HearthVisualService(
 
     fun rebuildInWorld(world: World, sessionId: String, applyTemplate: Boolean) {
         val spring = sessionProvider().springDisplay
-        if (baseDefenseService.rollback.pendingRecovery && !spring) return
+        val canMutateWorldBlocks = !baseDefenseService.rollback.pendingRecovery && !spring
         despawn()
         val region = baseDefenseService.hearthRegion
         val level = baseDefenseService.currentHearthLevel
@@ -357,13 +357,13 @@ class HearthVisualService(
 
         val appliedTemplate = if (spring) {
             showSpringTemplate(world, region, level, sessionId)
-        } else if (applyTemplate) {
+        } else if (applyTemplate && canMutateWorldBlocks) {
             templateManager.applyTemplateIfPresent(world, region, level)
         } else {
             templateManager.hasTemplate(level)
         }
         val baseY = if (!appliedTemplate) {
-            prepareDisplaySpace(world, region, clearBlocks = !spring && visualCfg.clearRegionBlocksForDisplay)
+            prepareDisplaySpace(world, region, clearBlocks = canMutateWorldBlocks && visualCfg.clearRegionBlocksForDisplay)
         } else {
             detectBaseY(world, region).second
         }

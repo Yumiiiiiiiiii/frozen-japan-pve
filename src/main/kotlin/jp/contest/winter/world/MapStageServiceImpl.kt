@@ -1,6 +1,7 @@
 package jp.contest.winter.world
 
 import jp.contest.winter.api.AnchorPoint
+import jp.contest.winter.api.BoundingBox3i
 import jp.contest.winter.api.FadeStyle
 import jp.contest.winter.api.GameConfig
 import jp.contest.winter.api.HudService
@@ -41,7 +42,8 @@ class MapStageServiceImpl(
     private val blackoutHooks = mutableListOf<HookEntry>()
     private val preTeleportHooks = linkedMapOf<String, () -> Unit>()
     private val warnedMissingWorlds = mutableSetOf<String>()
-    private val forceLoadedChunks = linkedMapOf<String, MutableSet<Pair<Int, Int>>>()
+    private val permanentForceLoadedChunks = linkedMapOf<String, MutableSet<Pair<Int, Int>>>()
+    private val transientForceLoadedChunks = linkedMapOf<String, MutableSet<Pair<Int, Int>>>()
 
     private var forceLoadChunkRadius: Int = 2
     private var cherryParticleTask: BukkitTask? = null
@@ -84,6 +86,7 @@ class MapStageServiceImpl(
     internal lateinit var mapperProvider: () -> StageCoordinateMapper
     internal val mapper get() = mapperProvider()
     internal var extraAnchors: () -> List<AnchorPoint> = { emptyList() }
+    internal var extraRegions: () -> List<BoundingBox3i> = { emptyList() }
     internal var movingAnchors: () -> List<AnchorPoint> = { emptyList() }
     internal var sessionId: () -> String = { "" }
     internal var radius: () -> Int = { 2 }
@@ -181,45 +184,120 @@ class MapStageServiceImpl(
         preTeleportHooks.remove(id)
     }
 
-    private fun fixedChunks(stage: SeasonStage): Set<Pair<Int, Int>> = buildSet {
+    private fun computeAllMapChunksByWorld(): Map<World, Set<Pair<Int, Int>>> {
         val anchors = config.mapAnchors
-        fun addPoint(point: AnchorPoint, radius: Int = 0) {
-            val pos = mapper.toStagePoint(point, stage).toBlockPos()
-            val x = pos.x shr 4
-            val z = pos.z shr 4
-            for (cx in x-radius..x+radius) for (cz in z-radius..z+radius) add(cx to cz)
+        val baseRegions = anchors.zones.values + anchors.barricadeRegions + extraRegions()
+        val basePoints = buildList {
+            add(anchors.hearth)
+            add(anchors.repairDepot)
+            addAll(anchors.playerSpawns)
+            (anchors.nabePots + anchors.gateThermometers + anchors.futons).forEach { add(it.point) }
+            addAll(extraAnchors())
+            addAll(enemyPoints())
+            addAll(anchors.enemySpawns.cityBandits)
+            addAll(anchors.enemySpawns.raidBandits)
+            add(anchors.enemySpawns.snowOniBoss)
+            addAll(anchors.enemySpawns.oniMinions)
         }
-        addPoint(anchors.hearth, forceLoadChunkRadius)
-        addPoint(anchors.repairDepot)
-        anchors.playerSpawns.forEach { addPoint(it) }
-        (anchors.nabePots + anchors.gateThermometers + anchors.futons).forEach { addPoint(it.point) }
-        extraAnchors().forEach { addPoint(it) }
-        enemyPoints().filter { kotlin.math.hypot(it.x - anchors.hearth.x, it.z - anchors.hearth.z) <= 200 }
-            .forEach { addPoint(it) }
+        val byWorld = linkedMapOf<World, MutableSet<Pair<Int, Int>>>()
+        for (stage in SeasonStage.entries) {
+            val world = getDedicatedWorld(stage) ?: (if (!mapper[stage].shifted) getWorld(stage) else null) ?: continue
+            val stageRegions = baseRegions.map { mapper.toStageRegion(it, stage) }
+            val stagePoints = basePoints.map { mapper.toStagePoint(it, stage) }
+            val stageHearth = mapper.toStagePoint(anchors.hearth, stage)
+            val chunks = MapChunkCoverage.computeStageChunks(
+                regions = stageRegions,
+                points = stagePoints,
+                hearth = stageHearth,
+                hearthChunkRadius = forceLoadChunkRadius
+            )
+            val target = byWorld.getOrPut(world) { linkedSetOf() }
+            target.addAll(chunks)
+            if (stage == SeasonStage.SHIWASU) {
+                target.addAll(MapChunkCoverage.chunksAroundPoint(anchors.lobbySpawn, 1))
+            }
+        }
+        return byWorld
     }
 
-    fun updateForceLoadedChunks(targetWorld: World) {
-        releaseAllForceLoadedChunks()
-        for ((x, z) in fixedChunks(activeStage)) {
-            if (!targetWorld.isChunkForceLoaded(x, z)) {
-                targetWorld.setChunkForceLoaded(x, z, true)
-                forceLoadedChunks.getOrPut(targetWorld.name) { linkedSetOf() }.add(x to z)
+    /**
+     * 全4ステージおよびロビーの全マップ領域チャンクを常時フォースロード状態に同期する。
+     */
+    fun syncAllMapForceLoadedChunks() {
+        val desiredByWorld = computeAllMapChunksByWorld()
+        val desiredNames = desiredByWorld.keys.mapTo(mutableSetOf()) { it.name }
+
+        // 不要になったワールド分の旧常時ロードを解除
+        for ((worldName, oldChunks) in permanentForceLoadedChunks.toMap()) {
+            if (worldName in desiredNames) continue
+            val world = Bukkit.getWorld(worldName)
+            if (world != null) {
+                oldChunks.forEach { (cx, cz) -> world.setChunkForceLoaded(cx, cz, false) }
+            }
+            permanentForceLoadedChunks.remove(worldName)
+        }
+
+        for ((world, desiredChunks) in desiredByWorld) {
+            val previous = permanentForceLoadedChunks.getOrPut(world.name) { linkedSetOf() }
+            val toRemove = previous - desiredChunks
+            for ((cx, cz) in toRemove) {
+                world.setChunkForceLoaded(cx, cz, false)
+            }
+            previous.removeAll(toRemove)
+
+            var addedCount = 0
+            for (coord in desiredChunks) {
+                val (cx, cz) = coord
+                if (!world.isChunkForceLoaded(cx, cz)) {
+                    world.setChunkForceLoaded(cx, cz, true)
+                    addedCount++
+                }
+                previous.add(coord)
+                if (!world.isChunkLoaded(cx, cz)) {
+                    world.getChunkAtAsync(cx, cz, true)
+                }
+            }
+            if (addedCount > 0) {
+                plugin.logger.info("[MapStageService] ワールド '${world.name}' の全マップチャンクを常時ロード設定しました（追加: ${addedCount} / 合計: ${previous.size}）。")
             }
         }
     }
 
+    fun updateForceLoadedChunks(targetWorld: World) {
+        syncAllMapForceLoadedChunks()
+    }
+
     internal fun retainLoadedSpawnChunk(world: World, x: Int, z: Int) {
+        val coord = x to z
+        if (permanentForceLoadedChunks[world.name]?.contains(coord) == true) return
         if (!world.isChunkLoaded(x, z) || world.isChunkForceLoaded(x, z)) return
         world.setChunkForceLoaded(x, z, true)
-        forceLoadedChunks.getOrPut(world.name) { linkedSetOf() }.add(x to z)
+        transientForceLoadedChunks.getOrPut(world.name) { linkedSetOf() }.add(coord)
+    }
+
+    /**
+     * 戦闘中に動的に追加保持された一時チャンクのみを解放する（常時ロードの全マップチャンクは維持）。
+     */
+    fun releaseTransientForceLoadedChunks() {
+        for ((worldName, chunks) in transientForceLoadedChunks) {
+            val world = Bukkit.getWorld(worldName) ?: continue
+            val permanent = permanentForceLoadedChunks[worldName].orEmpty()
+            chunks.forEach { coord ->
+                if (coord !in permanent) {
+                    world.setChunkForceLoaded(coord.first, coord.second, false)
+                }
+            }
+        }
+        transientForceLoadedChunks.clear()
     }
 
     fun releaseAllForceLoadedChunks() {
-        for ((worldName, chunks) in forceLoadedChunks) {
+        releaseTransientForceLoadedChunks()
+        for ((worldName, chunks) in permanentForceLoadedChunks) {
             val world = Bukkit.getWorld(worldName) ?: continue
             chunks.forEach { (cx, cz) -> world.setChunkForceLoaded(cx, cz, false) }
         }
-        forceLoadedChunks.clear()
+        permanentForceLoadedChunks.clear()
     }
 
     fun clearWeather(world: World) {
@@ -361,7 +439,7 @@ class MapStageServiceImpl(
 
         // フェード中も移動するため、確定直前に移動先を再確認する。
         val loads = mutableMapOf<Pair<Int, Int>, java.util.concurrent.CompletableFuture<org.bukkit.Chunk>>()
-        val fixed = fixedChunks(targetStage)
+        val fixed = permanentForceLoadedChunks[target.name].orEmpty()
         val hearth = mapper.toStagePoint(config.mapAnchors.hearth, targetStage).toLocation(target)
         fun ready(): Boolean {
             val required = fixed.toMutableSet()

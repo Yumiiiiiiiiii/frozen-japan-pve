@@ -76,8 +76,9 @@ internal class UiClickRouter(
     fun show(player: Player, id: String, title: String, fields: List<Overlay>,
              tips: Map<String, String> = emptyMap(), selectedAction: String? = null,
              textHover: Set<String> = emptySet(), actionBlocked: Boolean = false,
+             extraButtons: List<io.papermc.paper.registry.data.dialog.ActionButton> = emptyList(),
              handle: (Player, String) -> Unit) {
-        if (!player.isOnline || !player.hasPermission("winter.ui")) return
+        if (!player.isOnline) return
         val commandId = id + "_" + UUID.randomUUID()
         val selectedScreen = screens.getValue(id).withSelection(selectedAction)
         val screen = selectedScreen.withSelection("execute_blocked".takeIf { actionBlocked }).copy(id = commandId)
@@ -85,7 +86,7 @@ internal class UiClickRouter(
             commandId, handle)
         player.showDialog(CanvasDialogBuilder.build(screen, fields, tips, shaders[player] != false, title,
             heights[player] ?: 480, keepOpen = id in RecipeBook.pages || id in setOf("lobby", "frozen_sos", "gallery"),
-            textHover = textHover))
+            textHover = textHover, extraButtons = extraButtons))
     }
 
     fun height(player: Player, pixels: Int) {
@@ -278,7 +279,7 @@ internal class UiClickRouter(
     fun click(p: Player, id: String, action: String) {
         val view = views[p] ?: return
         val game = session()
-        if (!p.isOnline || !p.hasPermission("winter.ui") || id != view.commandId ||
+        if (!p.isOnline || id != view.commandId ||
             game.sessionId != view.session || System.nanoTime() > view.expires) return
         val button = screens[view.screen]?.buttons?.singleOrNull { it.id == action } ?: return
         views.remove(p)

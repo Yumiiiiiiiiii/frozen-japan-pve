@@ -6,6 +6,8 @@ import jp.contest.winter.combat.AllySummonService
 import jp.contest.winter.combat.CombatServiceImpl
 import jp.contest.winter.combat.GateSelection
 import jp.contest.winter.cooking.NabeStationService
+import jp.contest.winter.core.LobbyVoteService
+import jp.contest.winter.core.RecoveryLockCoordinator
 import jp.contest.winter.core.SessionResultSnapshot
 import jp.contest.winter.core.SessionServiceImpl
 import jp.contest.winter.setup.MapConfigManager
@@ -33,7 +35,8 @@ class DialogService(
     private val allySummonProvider: () -> AllySummonService,
     private val snowVehicleProvider: () -> SnowVehicleService,
     nabe: NabeStationService,
-    private val setupValidator: () -> SetupValidationReport = { SetupValidationReport(emptyList(), emptyList()) }
+    private val setupValidator: () -> SetupValidationReport = { SetupValidationReport(emptyList(), emptyList()) },
+    private val lobbyVoteProvider: () -> LobbyVoteService? = { null }
 ) : org.bukkit.event.Listener {
     @org.bukkit.event.EventHandler
     fun onQuit(event: org.bukkit.event.player.PlayerQuitEvent) = hub.forget(event.player)
@@ -86,28 +89,39 @@ class DialogService(
     }
 
     internal fun openResult(player: Player, result: SessionResultSnapshot, preview: Boolean = false) {
-        val canAct = isAdmin(player) && (preview || sessionProvider().isCurrentResult(result))
+        val session = sessionProvider()
+        val voteService = lobbyVoteProvider()
+        val voteSnap = voteService?.snapshot(player.uniqueId)
+        val canAct = preview || session.isCurrentResult(result)
         val actions: ((Player, ResultAction) -> Unit)? = if (canAct) { actor, action ->
             onResultClick(player, actor, result, preview) {
-                actor.showDialog(ResultDialog.confirm(action) { confirmer ->
-                    onResultClick(player, confirmer, result, preview) {
-                        val replay = action == ResultAction.REPLAY
-                        val validation = if (replay) setupValidator() else null
-                        if (validation != null && !validation.isReady) {
-                            confirmer.sendMessage(Component.text("再戦に必要なマップ設定を確認してください。"))
-                            validation.errors.forEach { confirmer.sendMessage(Component.text(it)) }
-                        } else if (!sessionProvider().actOnResult(result, replay)) {
-                            confirmer.sendMessage(Component.text("このリザルトの操作はすでに終了しています。"))
-                        } else if (!replay) {
-                            openLobby(confirmer)
-                        }
+                if (session.isRecovering) {
+                    actor.sendMessage(Component.text(RecoveryLockCoordinator.RECOVERY_LOCK_MESSAGE))
+                    return@onResultClick
+                }
+                val presetHint = if (action == ResultAction.REPLAY) result.preset else null
+                if (voteService != null) {
+                    val res = voteService.handleResultReturnClick(actor, presetHint)
+                    if (res.accepted && !res.triggered) {
+                        openResult(actor, result, preview = false)
                     }
-                })
+                } else {
+                    val replay = action == ResultAction.REPLAY
+                    if (!session.actOnResult(result, replay)) {
+                        actor.sendMessage(Component.text("このリザルトの操作はすでに終了しています。"))
+                    }
+                }
             }
         } else null
-        ResultDialog.show(hub, player, result, actions)
+        ResultDialog.show(
+            hub, player, result, actions,
+            returnVotes = voteSnap?.resultReturnVotes ?: 0,
+            returnRequired = voteSnap?.resultEligibleCount ?: 1,
+            autoReturnSeconds = voteSnap?.resultReturnRemainingSeconds,
+            isRecovering = session.isRecovering
+        )
         if (!preview) {
-            sessionProvider().markResultShown(player, result)
+            session.markResultShown(player, result)
             player.sendMessage(Component.text("/winter result でいつでもリザルトを再確認できます。"))
         }
     }
@@ -120,7 +134,7 @@ class DialogService(
         handle: () -> Unit
     ) {
         val task = Runnable {
-            if (viewer.uniqueId != actor.uniqueId || !actor.isOnline || !isAdmin(actor)) return@Runnable
+            if (viewer.uniqueId != actor.uniqueId || !actor.isOnline) return@Runnable
             when {
                 preview -> actor.sendMessage(Component.text("プレビュー表示です。セッションは操作できません。"))
                 !sessionProvider().isCurrentResult(result) ->
@@ -143,30 +157,58 @@ class DialogService(
     }
 
     fun openLobby(player: Player) {
-        LobbyDialog.show(hub, player,
+        val session = sessionProvider()
+        val voteService = lobbyVoteProvider()
+        LobbyDialog.show(
+            hub, player,
             gateEnabled = configManager.gateNegotiationEnabled,
-            onToggleGate = ::toggleGate,
-            session = sessionProvider(),
+            onToggleGate = { p ->
+                if (voteService != null) voteService.toggleGateVote(p)
+                else toggleGate(p)
+            },
+            session = session,
             validateBeforeStart = setupValidator,
             onOpenCustom = { openCustomConfig(it) },
-            onReopen = { openLobby(it) }
+            onReopen = { openLobby(it) },
+            isRecovering = session.isRecovering,
+            voteSnapshot = voteService?.snapshot(player.uniqueId),
+            onVotePreset = { p, preset ->
+                if (voteService != null) voteService.votePreset(p, preset)
+                else session.selectPreset(preset)
+            },
+            onToggleReady = { actor ->
+                if (voteService != null) {
+                    voteService.toggleReady(actor)
+                } else if (session.isRecovering) {
+                    actor.sendMessage(Component.text(RecoveryLockCoordinator.RECOVERY_LOCK_MESSAGE))
+                } else {
+                    val report = setupValidator()
+                    if (!report.isReady) actor.sendMessage("開始不可 /winter setup で設定してください。 " + report.errors.joinToString(" / "))
+                    else if (!session.startSession(actor)) actor.sendMessage("セッションを開始できませんでした。")
+                }
+            }
         )
     }
 
     fun openCustomConfig(player: Player, draft: PresetEntry? = null) {
+        val voteService = lobbyVoteProvider()
         val dialog = CustomConfigDialog.create(
             session = sessionProvider(),
             gateEnabled = configManager.gateNegotiationEnabled,
             draft = draft,
-            onToggleGate = { p, draft ->
+            onToggleGate = { p, currentDraft ->
                 if (sessionProvider().phase != GamePhase.LOBBY) {
                     p.sendMessage(Component.text("試合進行中のため変更できません。"))
                 } else {
-                    toggleGate(p)
-                    openCustomConfig(p, draft)
+                    if (voteService != null) voteService.toggleGateVote(p) else toggleGate(p)
+                    openCustomConfig(p, currentDraft)
                 }
             },
-            onBackToLobby = { openLobby(it) }
+            onBackToLobby = { openLobby(it) },
+            onApplyCustom = { p, entry ->
+                if (voteService != null) voteService.voteCustomPreset(p, entry)
+                else sessionProvider().applyCustomSettings(entry)
+            }
         )
         player.showDialog(dialog)
     }
@@ -174,6 +216,8 @@ class DialogService(
     fun openBaseDashboard(player: Player) = hub.open(player, "base")
 
     private fun showBaseDashboard(player: Player) {
+        val voteService = lobbyVoteProvider()
+        val voteSnap = voteService?.snapshot(player.uniqueId)
         val dialog = BaseDashboardDialog.create(
             player = player,
             session = sessionProvider(),
@@ -188,6 +232,9 @@ class DialogService(
             onOpenNegotiation = if (combat.gateRound(player) != null) {
                 { p -> openGateNegotiation(p) }
             } else null,
+            onGiveUpVote = voteService?.let { vs -> { p -> vs.handleGiveUpVote(p) } },
+            giveUpVotes = voteSnap?.giveUpVotes ?: 0,
+            giveUpRequired = voteSnap?.giveUpEligibleCount ?: 1,
             allyCounts = allySummonProvider().getActiveCounts()
         )
         player.showDialog(dialog)

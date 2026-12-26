@@ -36,6 +36,37 @@ import java.util.logging.Level
 class MapConfigManager(private val plugin: JavaPlugin) {
     private companion object {
         const val GATE_NEGOTIATION_ENABLED = "events.gate-negotiation.enabled"
+        val DEFAULT_FIRST_SPAWN = AnchorPoint(0.5, 65.0, 4.5, yaw = 180f)
+        val LEGACY_DUMMY_EXTRA_SPAWNS = setOf(
+            Triple(3.5, 65.0, 3.5),
+            Triple(-2.5, 65.0, 3.5),
+            Triple(3.5, 65.0, -2.5),
+            Triple(-2.5, 65.0, -2.5)
+        )
+    }
+
+    internal fun sanitizePlayerSpawns(
+        spawns: List<AnchorPoint>,
+        hearth: AnchorPoint,
+        baseTown: BoundingBox3i?
+    ): List<AnchorPoint> {
+        if (spawns.size <= 1) return spawns
+        val primary = spawns.first()
+        val firstChanged = Triple(primary.x, primary.y, primary.z) != Triple(DEFAULT_FIRST_SPAWN.x, DEFAULT_FIRST_SPAWN.y, DEFAULT_FIRST_SPAWN.z)
+        val hearthMoved = kotlin.math.hypot(hearth.x - 0.5, hearth.z - 0.5) > 16.0
+        val cleaned = buildList {
+            add(primary)
+            for (extra in spawns.drop(1)) {
+                val key = Triple(extra.x, extra.y, extra.z)
+                val isLegacyDummy = (firstChanged || hearthMoved) && key in LEGACY_DUMMY_EXTRA_SPAWNS
+                val farFromPrimary = kotlin.math.hypot(extra.x - primary.x, extra.z - primary.z) > 64.0
+                val farFromHearth = kotlin.math.hypot(extra.x - hearth.x, extra.z - hearth.z) > 64.0
+                val outsideTown = baseTown != null && !baseTown.contains(extra.toBlockPos().x, extra.toBlockPos().y, extra.toBlockPos().z)
+                if (isLegacyDummy || (farFromPrimary && farFromHearth && outsideTown)) continue
+                add(extra)
+            }
+        }
+        return cleaned
     }
 
     var currentConfig: GameConfig = GameConfig.load(plugin)
@@ -128,10 +159,12 @@ class MapConfigManager(private val plugin: JavaPlugin) {
         val area = location.world?.uid?.let { id -> localCaves(id).firstOrNull { it.contains(local) } }
         currentConfig.zoneAt(local, area)
     }
-    fun pairs() = mapper.pairs(currentConfig.mapAnchors.run {
+    internal fun allLocalRegions(): List<BoundingBox3i> = currentConfig.mapAnchors.run {
         zones.values + barricadeRegions + namedDestructibles.map { it.box } +
             hearthRegion.toBoundingBox3i() + caves.map { it.bounds } + listOfNotNull(manualCave?.bounds)
-    })
+    }
+
+    fun pairs() = mapper.pairs(allLocalRegions())
 
     fun configure(stage: SeasonStage, world: String, offset: BlockPos, origin: BlockPos? = null) {
         if (origin != null) reference = origin
@@ -218,7 +251,13 @@ class MapConfigManager(private val plugin: JavaPlugin) {
             val merged = (extra + anchors.nabePots).distinctBy { it.point.toBlockPos() }.map {
                 if (ids.add(it.id)) it else it.copy(id = "nabe_${UUID.randomUUID()}")
             }
-            currentConfig = currentConfig.copy(mapAnchors = anchors.copy(nabePots = merged))
+            val cleanedSpawns = sanitizePlayerSpawns(anchors.playerSpawns, anchors.hearth, anchors.zones[ZoneId.BASE_TOWN])
+            if (cleanedSpawns.size != anchors.playerSpawns.size) {
+                plugin.logger.info(
+                    "[MapConfigManager] 旧デフォルト/異常な初期スポーン座標を自動除外しました (${anchors.playerSpawns.size} -> ${cleanedSpawns.size}件)"
+                )
+            }
+            currentConfig = currentConfig.copy(mapAnchors = anchors.copy(nabePots = merged, playerSpawns = cleanedSpawns))
             explicitHearthRegion = MapConfigCodec.readHearthRegion(yaml)
             forceLoadChunkRadius = yaml.getInt("force-load-chunk-radius", 2).coerceIn(0, 6)
         }
@@ -408,9 +447,7 @@ class MapConfigManager(private val plugin: JavaPlugin) {
 
     fun setBaseSpawn(anchor: AnchorPoint) =
         updateAnchors(null) { anchors ->
-            val list = anchors.playerSpawns.toMutableList()
-            if (list.isEmpty()) list.add(anchor) else list[0] = anchor
-            anchors.copy(playerSpawns = list)
+            anchors.copy(playerSpawns = listOf(anchor))
         }
 
     fun addFuton(anchor: AnchorPoint, world: World) =

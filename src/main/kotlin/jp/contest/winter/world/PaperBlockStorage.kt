@@ -12,12 +12,14 @@ import java.util.UUID
 
 internal interface BlockStorage {
     fun loaded(id: UUID): Boolean
+    fun prepareChunks(keys: Collection<WorldBlock>) {}
     fun ready(key: WorldBlock): Boolean = true
+    fun releaseChunks() {}
     fun restore(key: WorldBlock, snapshot: BlockSnapshot)
 }
 
 /** ワールドへのアクセスは復旧中もすべてサーバーのメインスレッドに限定する。 */
-internal class PaperBlockStorage : BlockStorage {
+internal class PaperBlockStorage(private val plugin: org.bukkit.plugin.Plugin? = null) : BlockStorage {
     companion object {
         fun capture(state: BlockState): BlockSnapshot {
             val data = state.blockData.asString
@@ -32,21 +34,52 @@ internal class PaperBlockStorage : BlockStorage {
         }
     }
 
-    private var loading: java.util.concurrent.CompletableFuture<org.bukkit.Chunk>? = null
+    private data class ChunkRef(val worldId: UUID, val x: Int, val z: Int)
+
+    private val loadingChunks = mutableMapOf<ChunkRef, java.util.concurrent.CompletableFuture<org.bukkit.Chunk>>()
+    private val pinnedChunks = mutableSetOf<ChunkRef>()
+
+    /** 復元対象の全チャンクをチケットでピン留めし、未ロード分を並列で非同期プリロードする。 */
+    override fun prepareChunks(keys: Collection<WorldBlock>) {
+        val unique = keys.mapTo(linkedSetOf()) { ChunkRef(it.world, it.pos.x shr 4, it.pos.z shr 4) }
+        for (ref in unique) {
+            val world = Bukkit.getWorld(ref.worldId) ?: continue
+            if (plugin != null && pinnedChunks.add(ref)) {
+                world.addPluginChunkTicket(ref.x, ref.z, plugin)
+            }
+            if (!world.isChunkLoaded(ref.x, ref.z) && ref !in loadingChunks) {
+                loadingChunks[ref] = world.getChunkAtAsync(ref.x, ref.z, true)
+            }
+        }
+    }
 
     // 復旧のカーソルは対象チャンクの非同期ロード完了まで進めない。
     override fun ready(key: WorldBlock): Boolean {
         val world = world(key.world)
-        val x = key.pos.x shr 4
-        val z = key.pos.z shr 4
-        loading?.let { pending ->
+        val ref = ChunkRef(key.world, key.pos.x shr 4, key.pos.z shr 4)
+        loadingChunks[ref]?.let { pending ->
             if (!pending.isDone) return false
-            loading = null
+            loadingChunks.remove(ref)
             pending.join()
         }
-        if (world.isChunkLoaded(x, z)) return true
-        loading = world.getChunkAtAsync(x, z, true)
+        if (world.isChunkLoaded(ref.x, ref.z)) return true
+        if (plugin != null && pinnedChunks.add(ref)) {
+            world.addPluginChunkTicket(ref.x, ref.z, plugin)
+        }
+        loadingChunks[ref] = world.getChunkAtAsync(ref.x, ref.z, true)
         return false
+    }
+
+    override fun releaseChunks() {
+        loadingChunks.clear()
+        val p = plugin ?: run {
+            pinnedChunks.clear()
+            return
+        }
+        for (ref in pinnedChunks) {
+            Bukkit.getWorld(ref.worldId)?.removePluginChunkTicket(ref.x, ref.z, p)
+        }
+        pinnedChunks.clear()
     }
 
     override fun loaded(id: UUID) = Bukkit.getWorld(id) != null

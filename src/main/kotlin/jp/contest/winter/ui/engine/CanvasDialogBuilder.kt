@@ -138,20 +138,22 @@ internal object CanvasDialogBuilder {
 
     fun build(screen: UiScreen, overlays: List<Overlay>, tips: Map<String, String>, shader: Boolean,
               title: String, guiHeight: Int = 480, keepOpen: Boolean = false,
-              textHover: Set<String> = emptySet()): Dialog {
+              textHover: Set<String> = emptySet(),
+              extraButtons: List<ActionButton> = emptyList()): Dialog {
         val close = ActionButton.builder(Component.text("閉じる")).width(100)
         if (keepOpen) {
             close.action(DialogAction.customClick({ _, audience ->
                 (audience as? Player)?.closeDialog()
             }, DialogLayout.freshOptions()))
         }
+        val buttons = extraButtons + close.build()
         val body = canvas(screen, overlays, tips, shader, topRows(screen.rows.size, guiHeight), textHover)
         return Dialog.create { builder ->
             builder.empty().base(
                 DialogBase.builder(Component.text(title)).canCloseWithEscape(true).pause(false)
                     .afterAction(if (keepOpen) DialogBase.DialogAfterAction.NONE else DialogBase.DialogAfterAction.CLOSE)
                     .body(listOf(DialogBody.plainMessage(body, 320))).build()
-            ).type(DialogType.multiAction(listOf(close.build())).columns(1).build())
+            ).type(DialogType.multiAction(buttons).columns(buttons.size.coerceIn(1, 3)).build())
         }
     }
 }

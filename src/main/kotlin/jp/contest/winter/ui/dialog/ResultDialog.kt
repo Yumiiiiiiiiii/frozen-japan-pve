@@ -22,13 +22,21 @@ import java.util.UUID
 import kotlin.math.roundToInt
 
 internal enum class ResultAction(val label: String) {
-    LOBBY("ロビー設定を開く"),
-    REPLAY("同じ設定で再戦する")
+    LOBBY("ロビーへ戻る（終了投票）"),
+    REPLAY("同じ設定で再戦投票")
 }
 
 internal object ResultDialog {
-    fun show(router: UiClickRouter, player: Player, result: SessionResultSnapshot,
-             onAction: ((Player, ResultAction) -> Unit)?) = with(result) {
+    fun show(
+        router: UiClickRouter,
+        player: Player,
+        result: SessionResultSnapshot,
+        onAction: ((Player, ResultAction) -> Unit)?,
+        returnVotes: Int = 0,
+        returnRequired: Int = 1,
+        autoReturnSeconds: Int? = null,
+        isRecovering: Boolean = false
+    ) = with(result) {
         val screen = if (outcome == GamePhase.CLEAR) "result" else "defeat"
         val elapsed = "%02d:%02d".format(elapsedSeconds / 60, elapsedSeconds % 60)
         val awards = awards()
@@ -50,12 +58,29 @@ internal object ResultDialog {
             "鍋 $nabeCompleted  餅つき $mochiCompleted  救助 $rescues",
             gateResult
         ) + if (players.size == 1) awards.titles.map(::soloAchievement) else emptyList()
-        val permission = if (onAction == null) "現在の試合の管理者のみ操作可能" else "全員がロビーに戻ります"
-        router.show(player, screen, "", fields,
-            mapOf("visit" to details.joinToString("\n"), "replay" to permission, "lobby" to permission)) { actor, id ->
+        val autoSuffix = autoReturnSeconds?.let { " (自動帰還 ${it}秒)" }.orEmpty()
+        val voteText = when {
+            isRecovering -> "現在マップを修復中です。完了までお待ちください"
+            returnRequired <= 1 -> "ロビーへ戻る$autoSuffix"
+            else -> "ロビー帰還投票: $returnVotes/$returnRequired$autoSuffix"
+        }
+        val extraButtons = if (onAction != null) {
+            val label = when {
+                isRecovering -> "マップ修復中..."
+                returnRequired <= 1 -> "ロビーへ戻る$autoSuffix"
+                else -> "ロビーへ戻る（終了投票: $returnVotes/$returnRequired）$autoSuffix"
+            }
+            listOf(button(label) { actor -> onAction(actor, ResultAction.LOBBY) })
+        } else emptyList()
+
+        router.show(
+            player, screen, "", fields,
+            mapOf("visit" to details.joinToString("\n"), "replay" to voteText, "lobby" to voteText),
+            extraButtons = extraButtons
+        ) { actor, id ->
             when {
                 id == "visit" -> actor.closeDialog()
-                onAction == null -> actor.sendMessage(permission)
+                onAction == null -> actor.sendMessage("プレビュー表示のため操作できません。")
                 else -> onAction(actor, ResultAction.valueOf(id.uppercase()))
             }
         }

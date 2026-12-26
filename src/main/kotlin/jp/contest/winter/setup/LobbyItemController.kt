@@ -8,6 +8,7 @@ import jp.contest.winter.api.SessionService
 import jp.contest.winter.ui.dialog.DialogService
 import net.kyori.adventure.text.minimessage.MiniMessage
 import org.bukkit.Bukkit
+import org.bukkit.GameMode
 import org.bukkit.Material
 import org.bukkit.NamespacedKey
 import jp.contest.winter.skill.ItemLooks
@@ -60,6 +61,7 @@ class LobbyItemController(
     }
 
     fun giveIfMissing(player: Player) {
+        if (player.gameMode == GameMode.CREATIVE || player.gameMode == GameMode.SPECTATOR) return
         val hasItem = player.inventory.contents.any { isLobbyMenuItem(it) }
         if (!hasItem) {
             player.inventory.addItem(createLobbyMenuItem())

@@ -59,7 +59,8 @@ class BaseDefenseServiceImpl(
     internal val rollback = WorldBlockRollbackService(
         BlockRollbackJournal(plugin.dataFolder.toPath().resolve("block-rollback.wal")) { error ->
             plugin.logger.log(java.util.logging.Level.SEVERE, "ブロック復元記録の書き込みに失敗しました", error)
-        }
+        },
+        storage = PaperBlockStorage(plugin)
     )
     private val config: GameConfig get() = configProvider()
 
@@ -617,7 +618,7 @@ class BaseDefenseServiceImpl(
         if (entity !is Interaction) return
         val stationType = entity.persistentDataContainer.get(PdcKeys.STATION_TYPE, PersistentDataType.STRING)
         if (stationType != StationType.REPAIR_DEPOT.name) return
-        if (isSpringDisplay()) {
+        if (isSpringDisplay() || !rollback.active || rollback.isRecovering) {
             event.isCancelled = true
             return
         }
