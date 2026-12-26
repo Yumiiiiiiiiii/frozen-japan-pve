@@ -75,4 +75,30 @@ class EnemySettingsTest {
         assertTrue(tryAttachEnemyModel(bridge(true, true, true), mob, "winter_bandit", 1.0f))
         assertFalse(invisible)
     }
+
+    @Test
+    fun `モデル未読込の間は失敗に数えず、再読み込みで失われたら数え直す`() {
+        fun EnemyModelAttachState.ticksUntilReady(): Int {
+            var ticks = 0
+            while (!ready(2L)) {
+                ticks += 2
+                assertTrue(ticks <= 40, "再試行されません")
+            }
+            return ticks
+        }
+        val state = EnemyModelAttachState()
+        assertTrue(state.ready(2L))
+        repeat(10) {
+            state.failed(modelLoaded = false)
+            assertEquals(20, state.ticksUntilReady())
+        }
+        repeat(EnemyModelAttachState.MAX_FAILURES) { state.failed(modelLoaded = true) }
+        assertTrue(state.givenUp)
+        assertFalse(state.ready(2L))
+        repeat(5) {
+            state.lost()
+            assertEquals(20, state.ticksUntilReady())
+            state.succeeded()
+        }
+    }
 }

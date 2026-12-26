@@ -130,6 +130,8 @@ object CombatBalance {
     val KEY_MOCHI_AMMO_TYPE: NamespacedKey = NamespacedKey(PdcKeys.NAMESPACE, "winter_mochi_ammo_type")
     val KEY_ENEMY_DROP: NamespacedKey = NamespacedKey(PdcKeys.NAMESPACE, "winter_enemy_drop")
     val KEY_INTENTIONAL_BURN_UNTIL: NamespacedKey = NamespacedKey(PdcKeys.NAMESPACE, "winter_intentional_burn_until")
+    /** 抽選済みの個体種。実行状態を作り直すときに同じモデルへ戻す。 */
+    val KEY_ENEMY_MODEL: NamespacedKey = NamespacedKey(PdcKeys.NAMESPACE, "winter_enemy_model")
 }
 
 internal class SnowOniBreakBudget(configuredLimit: Int) {

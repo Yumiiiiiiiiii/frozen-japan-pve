@@ -630,7 +630,11 @@ class DefaultDisplayFacade(
         if (modelBridge.hasEntityModel(uid)) {
             modelBridge.detachModel(uid)
         }
-        removeEnemyNameplate(uid)
+        // チャンク状態の更新中は乗客の削除を拒否されるため、次のtickで消す。
+        val plate = enemyNameplates.remove(uid) ?: return
+        if (plugin.isEnabled) {
+            Bukkit.getScheduler().runTask(plugin, Runnable { plate.display.remove() })
+        }
     }
 
     @EventHandler
