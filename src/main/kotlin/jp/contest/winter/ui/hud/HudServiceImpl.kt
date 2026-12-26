@@ -375,10 +375,11 @@ class HudServiceImpl(
     private fun top(hp: Int, max: Int, stage: SeasonStage, remaining: Int?, temp: Int, zone: ZoneDisplayMeta = ZoneDisplayMeta.BASE_TOWN): Component {
         val health = "$hp/$max"
         val time = formatStageTime(stage, remaining)
-        return HudStrip("top").part(28, "hp_${(20.0 * hp / max).roundToInt().coerceIn(0, 20)}")
-            .part(120, "stage_${stage.name.lowercase()}").text(113 - HudLayout.estimateTextWidthPx(health), health)
-            .text(170, time, 0x295574).text(218, "$temp℃", 0x295574)
-            .part(253, "zone_${zone.name.lowercase()}").build()
+        return HudStrip("top").part(29, "hp_${(20.0 * hp / max).roundToInt().coerceIn(0, 20)}")
+            .part(122, "stage_${stage.name.lowercase()}").text(117 - HudLayout.estimateTextWidthPx(health), health)
+            .text(175, time, 0x295574, HudLayout.topCenterTextFont)
+            .text(224, "$temp℃", 0x295574, HudLayout.topCenterTextFont)
+            .part(254, "zone_${zone.name.lowercase()}").build()
     }
 
     private fun warning(message: String, critical: Boolean = true): Component {
@@ -576,7 +577,7 @@ class HudServiceImpl(
 
     private fun formatStageTime(stage: SeasonStage, remainingSeconds: Int?): String {
         if (stage == SeasonStage.RISSHUN) return "春の朝"
-        if (!stage.hasTimeLimit || remainingSeconds == null) return "∞ ボス戦"
+        if (!stage.hasTimeLimit || remainingSeconds == null) return "∞ボス戦"
         val safe = remainingSeconds.coerceAtLeast(0)
         val minutes = safe / 60
         val seconds = safe % 60

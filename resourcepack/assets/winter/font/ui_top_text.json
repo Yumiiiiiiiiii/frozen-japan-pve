@@ -1,0 +1,64 @@
+{
+  "providers": [
+    {
+      "type": "bitmap",
+      "file": "winter:ui/generated/celsius.png",
+      "height": 8,
+      "ascent": 5,
+      "chars": [
+        "\u2103"
+      ]
+    },
+    {
+      "type": "space",
+      "advances": {
+        " ": 4,
+        "\u3000": 9
+      }
+    },
+    {
+      "type": "bitmap",
+      "file": "winter:ui/generated/top_text_0.png",
+      "height": 8,
+      "ascent": 5,
+      "chars": [
+        ":"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "winter:ui/generated/top_text_1.png",
+      "height": 8,
+      "ascent": 5,
+      "chars": [
+        "-0123456789"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "winter:ui/generated/top_text_2.png",
+      "height": 8,
+      "ascent": 5,
+      "chars": [
+        "\u221e"
+      ]
+    },
+    {
+      "type": "bitmap",
+      "file": "winter:ui/generated/top_text_3.png",
+      "height": 8,
+      "ascent": 5,
+      "chars": [
+        "\u30dc\u30b9\u6226\u6625\u306e\u671d"
+      ]
+    },
+    {
+      "type": "reference",
+      "id": "minecraft:include/default"
+    },
+    {
+      "type": "reference",
+      "id": "minecraft:default"
+    }
+  ]
+}

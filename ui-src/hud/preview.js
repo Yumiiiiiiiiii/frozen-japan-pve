@@ -25,8 +25,8 @@ function part(name,w,h,asc,html='',css='',style=''){
  document.body.append(el)
 }
 const at=(x,h,art)=>'<div style="position:absolute;left:'+x+'px;height:'+h+'px">'+art+'</div>'
-part('top',288,19,10,snow+at(1,8,flake)+at(8,16,fire)+'<b>大囲炉裏</b>'+at(158,10,clock)+at(206,13,thermometer)+at(280,5,flake),'plate')
-;['師走','正月','節分','立春'].forEach((v,i)=>part('stage_'+['shiwasu','shogatsu','setsubun','risshun'][i],38,20,10,'<div>'+(i<3?'<small>第'+(i+1)+'節</small><br>':'')+v+'</div>','stage'))
+part('top',288,19,10,snow+at(1,8,flake)+at(6,15,fire)+'<b>大囲炉裏</b>'+at(163,10,clock)+at(211,13,thermometer)+at(281,5,flake),'plate')
+;['師走','正月','節分','立春'].forEach((v,i)=>part('stage_'+['shiwasu','shogatsu','setsubun','risshun'][i],38,20,10,'<div>'+(i<3?'<small>第'+(i+1)+'節</small>':'')+'<span>'+v+'</span></div>','stage'))
 part('warning',288,16,10,at(8,11,alertIcon)+at(267,11,alertIcon))
 part('alert',116,16,10,at(7,11,alertIcon),'warning')
 part('event',288,16,10,at(8,11,flake)+at(267,11,flake),'plate')
@@ -48,7 +48,7 @@ for(const [id,label,title,color] of [
  ['base_town','拠点','山麓の町（拠点）','#3dc48c'],['mountain','雪山','雪山エリア','#7cc3e8'],
  ['bridge_river','大橋','凍河の大橋','#4da6ff'],['city','市街地','凍てついた市街地','#f05a28'],['field','雪原','雪原','#94a3b8'],
  ['cave','洞窟','極寒の採掘洞窟','#a78bfa']]){
- part('zone_'+id,31,11,9,at(1,7,pin)+label,'pill','padding-left:6px;--tint:'+color+';--fg:#182d34')
+ part('zone_'+id,31,11,7,at(1,7,pin)+label,'pill','padding-left:6px;--tint:'+color+';--fg:#182d34')
  part('side_zone_'+id,156,9,7,pin+'現在地：'+title,'side location','--tint:'+color)
 }
 part('action_warm',316,20,11,'','plate')
@@ -66,8 +66,8 @@ if(!location.search){
   document.body.append(el)
   return el
  }
- put('top',176,10);put('hp',204,10,85);put('stage_shogatsu',296,10)
- put('840/1000',241,10);put('03:42',346,10);put('-18℃',394,10);put('zone_base_town',429,10)
+ put('top',176,10);put('hp',205,10,85);put('stage_shogatsu',298,10)
+ put('840/1000',245,10);put('03:42',351,12);put('-18℃',400,12);put('zone_base_town',430,10)
  put('alert',262,29);put('野盗接近中！',298,29).style.color='white'
  put('side_title',480,105);put('side_pad',480,114);put('side_zone_base_town',480,123)
  ;['repair','damage','snow','dog','sleep','goal'].forEach((id,i)=>{

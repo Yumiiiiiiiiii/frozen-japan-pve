@@ -22,6 +22,7 @@ object HudLayout {
     const val HUD_TICK_INTERVAL: Long = 5L
 
     val textFont: Key = Key.key("winter:ui_text")
+    val topCenterTextFont: Key = Key.key("winter:ui_top_text")
 
     private val spaceFont = Key.key("winter:ui_space")
 
