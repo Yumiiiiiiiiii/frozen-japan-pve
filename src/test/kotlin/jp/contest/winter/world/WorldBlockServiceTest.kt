@@ -55,7 +55,8 @@ class WorldBlockServiceTest {
         }
     }
 
-    private fun service() = WorldBlockRollbackService(BlockRollbackJournal(file), storage).also(games::add)
+    private fun service(nanoTime: () -> Long = { 0L }) =
+        WorldBlockRollbackService(BlockRollbackJournal(file), storage, nanoTime).also(games::add)
 
     @AfterEach
     fun closeJournals() = games.forEach { it.shutdown() }
