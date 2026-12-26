@@ -112,7 +112,7 @@ class CombatServiceImpl(
         val homeLocation: Location,
         val profile: EnemyProfile = EnemyProfile.resolve(type, null),
         var desiredModel: EnemyModelDefinition? = null,
-        var modelAttempts: Int = 0,
+        val modelAttach: EnemyModelAttachState = EnemyModelAttachState(),
         var lastNameplate: String? = null,
         var boulderCooldownTicks: Long = CombatBalance.SNOW_ONI_BOULDER_INITIAL_COOLDOWN_TICKS,
         var summonCooldownTicks: Long = CombatBalance.SNOW_ONI_SUMMON_INITIAL_COOLDOWN_TICKS,
@@ -397,6 +397,9 @@ class CombatServiceImpl(
         }
         entity.persistentDataContainer.set(PdcKeys.SESSION_ID, PersistentDataType.STRING, sessionService.sessionId)
         entity.persistentDataContainer.set(PdcKeys.ENEMY_TYPE, PersistentDataType.STRING, type.name)
+        modelDef?.let {
+            entity.persistentDataContainer.set(CombatBalance.KEY_ENEMY_MODEL, PersistentDataType.STRING, it.modelId)
+        }
         configureUndeadDaylightImmunity(entity)
         if (type == EnemyType.SNOW_ONI) {
             entity.isSilent = true
@@ -477,6 +480,20 @@ class CombatServiceImpl(
         mob.getAttribute(Attribute.SCALE)?.baseValue = hitboxScale.coerceIn(0.0625, 16.0)
     }
 
+    /**
+     * チャンクが一時的に非アクティブになると実行状態は破棄される。
+     * 敵が戻ったときは、本体に記録した個体種から作り直す。
+     */
+    private fun restoredRuntimeState(entity: LivingEntity, type: EnemyType): EnemyRuntimeState {
+        val modelId = entity.persistentDataContainer.get(CombatBalance.KEY_ENEMY_MODEL, PersistentDataType.STRING)
+        return EnemyRuntimeState(
+            type = type,
+            homeLocation = entity.location.clone(),
+            profile = EnemyProfile.resolve(type, modelId),
+            desiredModel = modelId?.let { modelConfig.enemies[it] }
+        )
+    }
+
     private fun updateEnemyModel(mob: LivingEntity, state: EnemyRuntimeState) {
         val attached = state.modelDef
         if (attached != null) {
@@ -487,20 +504,22 @@ class CombatServiceImpl(
             mob.getAttribute(Attribute.SCALE)?.baseValue = enemySettings[state.profile].fallbackScale
             displayFacade.removeEnemyNameplate(mob.uniqueId)
             state.lastNameplate = null
+            state.modelAttach.lost()
         }
-        if (state.modelAttempts >= 3) {
+        if (!state.modelAttach.ready(2L)) return
+        val def = state.desiredModel
+        if (def == null || !modelBridge.isAvailable) {
+            state.modelAttach.giveUp()
             warnModelFallback(state)
             return
         }
-        state.modelAttempts++
-        val def = state.desiredModel
-        if (def == null || !modelBridge.isAvailable ||
-            !tryAttachEnemyModel(modelBridge, mob, def.modelId, enemySettings[state.profile].scale.toFloat())
-        ) {
-            if (def == null || !modelBridge.isAvailable) state.modelAttempts = 3
-            if (state.modelAttempts == 3) warnModelFallback(state)
+        if (!tryAttachEnemyModel(modelBridge, mob, def.modelId, enemySettings[state.profile].scale.toFloat())) {
+            val loaded = modelBridge.isModelLoaded(def.modelId)
+            state.modelAttach.failed(loaded)
+            if (!loaded || state.modelAttach.givenUp) warnModelFallback(state)
             return
         }
+        state.modelAttach.succeeded()
         state.modelDef = def
         applyModelHitbox(mob, state, def)
         displayFacade.removeEnemyNameplate(mob.uniqueId)
@@ -526,7 +545,7 @@ class CombatServiceImpl(
         val definition = modelConfig.enemies[modelId]
         state.desiredModel = definition
         state.modelDef = definition
-        state.modelAttempts = 1
+        state.modelAttach.succeeded()
         state.oneShotAnimTicks = 0L
         displayFacade.removeEnemyNameplate(entity.uniqueId)
         state.lastNameplate = null
@@ -1133,7 +1152,7 @@ class CombatServiceImpl(
             if (entity.isDead) continue
             val type = resolveEnemyType(entity) ?: continue
             val state = enemyRuntimeStates.getOrPut(entity.uniqueId) {
-                EnemyRuntimeState(type = type, homeLocation = entity.location.clone())
+                restoredRuntimeState(entity, type)
             }
 
             if (type == EnemyType.SNOW_ONI && !entity.isSilent) {
@@ -1486,7 +1505,7 @@ class CombatServiceImpl(
             val mob = entity as? Mob ?: continue
             if (kotatsuTrapService?.isEnemySleeping(mob.uniqueId) == true) continue
             val state = enemyRuntimeStates.getOrPut(entity.uniqueId) {
-                EnemyRuntimeState(type = type, homeLocation = entity.location.clone())
+                restoredRuntimeState(entity, type)
             }
             if (state.actionState != EnemyActionState.NORMAL && state.actionState != EnemyActionState.MOUTH_OPEN) continue
             enterMouthOpen(mob, type, state, durationTicks)
